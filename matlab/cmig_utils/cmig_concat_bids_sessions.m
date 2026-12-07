@@ -28,7 +28,13 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %     if empty, keep all
 %     {default = []}
 %   'id_events_file': id_events release csv; only the visits it lists
-%     (its participant_id and session_id columns) are kept
+%     (its participant_id and session_id columns) are kept. The csv may also
+%     have 0/1 columns named smri, fmri, dmri and rawqc; where it has the
+%     datatype's (smri for smri_measures and smri_surfaces, dmri for the
+%     dmri datatypes, fmri for tfmri_stats, fmri_corr and fmri_tseries),
+%     only the visits with a 1 there are kept; without it (as in the
+%     release id_events), every visit it lists; rawqc is no datatype's
+%     column (none reads raw QC output)
 %     if empty, keep all
 %     {default = []}
 %   'measlist': cell array of measure names; if empty, the datatype's default:
@@ -121,16 +127,8 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %   the k-th of the session's per-run files in run order
 %
 % Created:  08/28/2026 by Don Hagler
-% Prev Mod: 08/28/2026 by Don Hagler
-% Prev Mod: 08/31/2026 by Don Hagler
-% Prev Mod: 09/02/2026 by Don Hagler
-% Prev Mod: 09/14/2026 by Don Hagler
-% Prev Mod: 10/12/2026 by Don Hagler
-% Prev Mod: 11/04/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/13/2026 by Don Hagler
-% Prev Mod: 11/14/2026 by Don Hagler
-% Last Mod: 11/15/2026 by Don Hagler
+% Prev Mod: 12/02/2026 by Don Hagler
+% Last Mod: 12/04/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -367,9 +365,11 @@ function [parms,errcode,errmsg] = check_datatype(parms)
   %   data_patterns are the per-session files after {pid}_{sid}, any one of
   %   which is data (the same patterns as cmig_run_bids_module.py
   %   CONCAT_DATA). outsubdir is the output folder under output_rootdir, as
-  %   in the release 7.0 layout
+  %   in the release 7.0 layout. visit_col is the id_events column of the
+  %   datatype's modality (read_id_events)
   switch parms.datatype
     case 'smri_measures'
+      parms.visit_col = 'smri';
       parms.modality = 'anat';
       parms.outsubdir = 'vertexwise/smri';
       parms.data_patterns = {'*_hemi-*_atlas-ico*_desc-fwhm*.mat'};
@@ -378,11 +378,13 @@ function [parms,errcode,errmsg] = check_datatype(parms)
                           't1_gm','t2_gm','t1_wm','t2_wm'};
       end
     case 'smri_surfaces'
+      parms.visit_col = 'smri';
       parms.modality = 'anat';
       parms.outsubdir = 'vertexwise/surf';
       parms.data_patterns = {'*_hemi-*_atlas-ico*_white.mat',...
                              '*_hemi-*_atlas-ico*_pial.mat'};
     case {'dmri_dti','dmri_isdti','dmri_rsi'}
+      parms.visit_col = 'dmri';
       parms.modality = 'dwi';
       model = regexprep(parms.datatype,'^dmri_','');
       parms.outsubdir = ['vertexwise/' model];
@@ -395,15 +397,18 @@ function [parms,errcode,errmsg] = check_datatype(parms)
         parms.measlist = {'FA','MD','LD','TD'};
       end
     case 'tfmri_stats'
+      parms.visit_col = 'fmri';
       parms.modality = 'func';
       parms.outsubdir = 'vertexwise/tfmri';
       parms.data_patterns = {'*_hemi-*_atlas-ico*_desc-*_beta.mat'};
       if isempty(parms.measlist), parms.measlist = {'beta','sem'}; end
     case 'fmri_corr'
+      parms.visit_col = 'fmri';
       parms.modality = 'func';
       parms.outsubdir = 'corrmat';
       parms.data_patterns = {'*_task-*_atlas-*_corrmat.mat'};
     case 'fmri_tseries'
+      parms.visit_col = 'fmri';
       parms.modality = 'func';
       parms.outsubdir = 'corrmat';
       parms.data_patterns = {'*_task-*_atlas-*_tseries.mat'};
@@ -456,7 +461,8 @@ function [sessions,errcode,errmsg] = get_session_list(parms)
   sessions = []; errcode = 0; errmsg = [];
   visits = [];
   if ~isempty(parms.id_events_file)
-    [visits,errcode,errmsg] = read_id_events(parms.id_events_file);
+    [visits,errcode,errmsg] = read_id_events(parms.id_events_file,...
+      parms.visit_col);
     if errcode, return; end
   end
   pids = {}; sids = {}; indirs = {};
@@ -490,7 +496,7 @@ function [sessions,errcode,errmsg] = get_session_list(parms)
     keep = ismember(ids,visits);
     left_out = indirs(~keep);
     pids = pids(keep); sids = sids(keep); indirs = indirs(keep); ids = ids(keep);
-    fprintf('%s: %d sessions not in %s, left out\n',...
+    fprintf('%s: %d sessions not among the visits kept from %s, left out\n',...
       mfilename,length(left_out),parms.id_events_file);
     for i = 1:length(left_out)
       fprintf('%s:   left out %s\n',mfilename,left_out{i});
@@ -523,9 +529,11 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [visits,errcode,errmsg] = read_id_events(fname)
+function [visits,errcode,errmsg] = read_id_events(fname,visit_col)
   % the participant_id and session_id columns of an id_events release csv,
-  %   joined as {pid}_{sid}; it lists every kind of visit, imaging or not
+  %   joined as {pid}_{sid}; it lists every kind of visit, imaging or not.
+  %   Where it has the column visit_col (0/1, the datatype's modality), only
+  %   the visits with a 1 there
   visits = {}; errcode = 0; errmsg = [];
   if ~exist(fname,'file')
     errcode = 1;
@@ -546,7 +554,24 @@ function [visits,errcode,errmsg] = read_id_events(fname)
   end
   C = textscan(fid,repmat('%s',1,length(hdr)),'Delimiter',',');
   fclose(fid);
-  visits = unique(strcat(strtrim(C{i_pid}),'_',strtrim(C{i_sid})));
+  ids = strcat(strtrim(C{i_pid}),'_',strtrim(C{i_sid}));
+  i_col = find(strcmp(hdr,visit_col));
+  if ~isempty(i_col)
+    vals = strtrim(C{i_col});
+    bad = ~ismember(vals,{'0','1'});
+    if any(bad)
+      errcode = 1;
+      errmsg = sprintf('%s: %s has %s %s, not 0 or 1',...
+        fname,ids{find(bad,1)},visit_col,vals{find(bad,1)});
+      fprintf('%s: ERROR: %s\n',mfilename,errmsg);
+      return;
+    end
+    left = unique(ids(strcmp(vals,'0')));
+    ids = ids(strcmp(vals,'1'));
+    fprintf('%s: %d visits with %s 0 in %s, left out\n',...
+      mfilename,length(left),visit_col,fname);
+  end
+  visits = unique(ids);
   fprintf('%s: %d visits in %s\n',mfilename,length(visits),fname);
 return;
 

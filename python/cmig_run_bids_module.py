@@ -34,7 +34,8 @@ Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
 Prev mod: 11/13/2026 by Don Hagler
 Prev mod: 11/14/2026 by Don Hagler
-Last mod: 11/15/2026 by Don Hagler
+Prev mod: 11/15/2026 by Don Hagler
+Last mod: 11/30/2026 by Don Hagler
 """
 
 import argparse
@@ -99,7 +100,8 @@ MODULES = {
         'positional': ['participant_id', 'session_id', 'raw_rootdir', 'output_rootdir'],
         'options': {'B0unwarp_flag': '', 'gradunwarp_flag': '', 'native_flag': '',
                     'nvoxels': NUM, 'resolution': NUM, 'std_orient': NONE_EMPTY,
-                    'regT1flag': '', 'cleanup_flag': '', 'forceflag': ''},
+                    'regT1flag': '', 'cleanup_flag': '', 'tmp_rootdir': '',
+                    'forceflag': ''},
         'indirs': ['raw_rootdir'],
         'status': ('func', 'proc'),
     },
@@ -126,7 +128,8 @@ MODULES = {
             'despike_flag': '', 'baseline_flag': '', 'njobs': '', 'outliers_flag': '',
             'outliers_thresh': '', 'prep_tseries_flag': '', 'extract_ico_order': NUM,
             'corr_ico_order': NUM, 'trim_minutes': NUM, 'rest_trim_minutes': NUM,
-            'trim_rand_flag': '', 'cleanup_flag': '', 'forceflag': ''},
+            'trim_rand_flag': '', 'cleanup_flag': '', 'tmp_rootdir': '',
+            'forceflag': ''},
         # the status file is named by task
         'required': ['task'],
         'indirs': ['proc_rootdir', 'fsurf_rootdir'],
@@ -145,7 +148,8 @@ MODULES = {
             'wmbc_image_range': NUM, 'wmbc_wm_codes': NUM, 'wmbc_gm_codes': NUM,
             'wmbc_excl_codes': NUM, 'rsi_measlist': CELL, 'motion_radius': '',
             'fibers': NUM, 'trans_fibers': NUM, 'fiber_atlasdir': '', 'atlasdir': '',
-            'tabdir': '', 'verbose': '', 'cleanup_flag': '', 'forceflag': ''},
+            'tabdir': '', 'verbose': '', 'cleanup_flag': '', 'tmp_rootdir': '',
+            'forceflag': ''},
         'indirs': ['proc_rootdir', 'fsurf_rootdir'],
         'status': ('dwi', 'analyze'),
     },
@@ -170,7 +174,7 @@ MODULES = {
     'cmig_postqc_bids_func': {
         'positional': POSTQC_ROOTS,
         'optional': ['fsurf_rootdir'],
-        'options': dict(POSTQC_OPTIONS, skipTRs='', skipTRs_GE_DV25='', skipTRs_GE='',
+        'options': dict(POSTQC_OPTIONS, tmp_rootdir='', skipTRs='', skipTRs_GE_DV25='', skipTRs_GE='',
                         skipTRs_Philips='', skipTRs_Siemens='', fMRI_topval_prctile=''),
         'indirs': ['proc_rootdir', 'fsurf_rootdir'],
         'status': ('func', 'postqc'),
@@ -178,7 +182,7 @@ MODULES = {
     'cmig_postqc_bids_dwi': {
         'positional': POSTQC_ROOTS,
         'optional': ['fsurf_rootdir'],
-        'options': dict(POSTQC_OPTIONS, min_ndirs=''),
+        'options': dict(POSTQC_OPTIONS, tmp_rootdir='', min_ndirs=''),
         'indirs': ['proc_rootdir', 'fsurf_rootdir'],
         'status': ('dwi', 'postqc'),
     },
@@ -191,7 +195,7 @@ MODULES = {
     'cmig_postqc_bids_fmap': {
         'positional': POSTQC_ROOTS,
         'optional': ['fsurf_rootdir'],
-        'options': dict(POSTQC_OPTIONS, acq_types=CELL),
+        'options': dict(POSTQC_OPTIONS, tmp_rootdir='', acq_types=CELL),
         'indirs': ['proc_rootdir', 'fsurf_rootdir'],
         # one acquisition type is named in the status file
         'status': lambda a: ('fmap', 'postqc',

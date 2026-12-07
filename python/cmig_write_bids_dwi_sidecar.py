@@ -28,7 +28,10 @@ Options:
       b-values of the processed image: adds VolumeCount, Shells, ShellCount and
       ShellVolumeCount
   --spatial_reference URI
-      SpatialReference: the image whose space the output is in (BIDS URI)
+      SpatialReference: the image whose space the output is in (BIDS URI), the processed
+      sMRI T1w or T2w (its name ends in _T1w or _T2w .nii[.gz]); required. On the T1w,
+      RegistrationMatrixT1w is the identity; on the T2w (no T1w, e.g. T2w-only session),
+      RegistrationMatrixT1w is null and RegistrationMatrixT2w the identity
   --shim_match 0|1
       ShimMatchesFieldMap: 1 if the field map's ShimSetting equals the scan's
   --fmap_selection label|shim|time
@@ -61,13 +64,15 @@ Prev mod: 10/07/2026 by Diliana Pecheva
 Prev mod: 11/02/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/13/2026 by Don Hagler
+Prev mod: 11/13/2026 by Don Hagler
+Last mod: 12/01/2026 by Don Hagler
 
 Renamed from write_dwi_sidecar.py (abcd_preproc 81210b9)
 """
 
 import argparse
 import json
+import re
 
 import nibabel as nib
 import numpy as np
@@ -196,6 +201,14 @@ def residual_summary(slice_resids, shells):
     return info
 
 
+def reference_type(spatial_reference):
+    """'T1w' or 'T2w': the suffix of the sMRI image named by spatial_reference."""
+    m = re.search(r"_(T1w|T2w)\.nii(\.gz)?$", spatial_reference or "")
+    if not m:
+        raise ValueError(f"SpatialReference names neither a T1w nor a T2w: {spatial_reference}")
+    return m.group(1)
+
+
 def check_rows(name, a, nvol):
     if a.shape[0] != nvol:
         raise ValueError(f"{name} has {a.shape[0]} rows, the DWI {nvol} volumes")
@@ -212,9 +225,12 @@ def build_sidecar(in_info, sources, dwi, gradwarp, outlier_map=None, slice_resid
     src_size = [volume_size(s) for s in sources]
     src_aff = [mmps_affine(s) for s in sources]
     one = len(sources) == 1
+    # output is on the grid of the sMRI image it was registered to; with the T2w
+    #   (no T1w) there is no T1w registration, so RegistrationMatrixT1w is null
+    on_t1w = reference_type(spatial_reference) == "T1w"
     info.update({
         "SliceThickness": float(dwi.header.get_zooms()[2]),  # output voxel size along k
-        "RegistrationMatrixT1w": np.eye(4).tolist(),         # output is on the sMRI T1w grid
+        "RegistrationMatrixT1w": np.eye(4).tolist() if on_t1w else None,
         "SourceAffine": src_aff[0] if one else src_aff,
         "Affine": mmps_affine(dwi),
         "SourceVolumeSize": src_size[0] if one else src_size,
@@ -224,11 +240,12 @@ def build_sidecar(in_info, sources, dwi, gradwarp, outlier_map=None, slice_resid
         "SkullStripped": False,
         "BiasCorrectionApplied": False,
     })
+    if not on_t1w:
+        info["RegistrationMatrixT2w"] = np.eye(4).tolist()
     if info.get("PhaseEncodingDirection"):
         info["PhaseEncodingDirection"] = restate_direction(
             info["PhaseEncodingDirection"], sources[0].affine, dwi.affine)
-    if spatial_reference:
-        info["SpatialReference"] = spatial_reference
+    info["SpatialReference"] = spatial_reference
     if shim_match is not None:
         info["ShimMatchesFieldMap"] = bool(shim_match)
     if fmap_selection:
@@ -282,7 +299,7 @@ def main():
                     help=argparse.SUPPRESS)
     ap.add_argument("--bval", metavar="BVAL",
                     help=argparse.SUPPRESS)
-    ap.add_argument("--spatial_reference", metavar="URI",
+    ap.add_argument("--spatial_reference", required=True, metavar="URI",
                     help=argparse.SUPPRESS)
     ap.add_argument("--shim_match", type=int, choices=(0, 1),
                     help=argparse.SUPPRESS)

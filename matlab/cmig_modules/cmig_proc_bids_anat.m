@@ -36,33 +36,8 @@ function [outdir,errcode,errmsg] = cmig_proc_bids_anat(participant_id,session_id
 %   errmsg: error message string (empty if no error)
 %
 % Created:  08/04/2025 by Don Hagler
-% Prev Mod: 08/06/2025 by Don Hagler
-% Prev Mod: 08/07/2025 by Don Hagler
-% Prev Mod: 08/12/2025 by Don Hagler
-% Prev Mod: 08/14/2025 by Don Hagler
-% Prev Mod: 09/04/2025 by Don Hagler
-% Prev Mod: 03/09/2026 by Don Hagler
-% Prev Mod: 03/12/2026 by Don Hagler
-% Prev Mod: 04/24/2026 by Don Hagler
-% Prev Mod: 04/29/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Prev Mod: 06/04/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/10/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/19/2026 by Don Hagler
-% Prev Mod: 08/26/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/12/2026 by Don Hagler
-% Last Mod: 11/13/2026 by Don Hagler
+% Prev Mod: 11/28/2026 by Don Hagler
+% Last Mod: 12/01/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -297,7 +272,9 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
   fname_data_proc = export_data(fname_tmp,get_proc_stem(fstem),parms.outdir);
 
   % save output reference mask file with BIDS-compliant name
-  if isempty(fname_ref)
+  % NOTE: T1w only: the mask is made by the T1w atlas registration, so a T2w
+  %   processed without a T1w reference has none
+  if strcmp(scantype,'T1w') && isempty(fname_ref)
     [fpath_tmp,fstem_tmp,fext_tmp] = cmig_get_fileparts(fname_tmp);
     fname_tmp_mask = sprintf('%s/%s_mask%s',fpath_tmp,fstem_tmp,fext_tmp);
     fname_mask_proc = export_data(fname_tmp_mask,get_mask_stem(fstem),parms.outdir);
@@ -322,6 +299,9 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
       parms.participant_id,parms.session_id,fstem_ref);
   end
   added.RegistrationMatrixT1w = M_reg; % registration matrix (e.g., atlas to subject, reference to raw)
+  % no T1w reference (e.g., T2w-only session): null, which jsonencode writes
+  %   for NaN (it writes [] as an empty array)
+  if isempty(M_reg), added.RegistrationMatrixT1w = NaN; end
   added.SourceAffine = M_raw; % original vox2ras matrix
   added.Affine = M_proc; % processed vox2ras matrix
   added.SourceVolumeSize = volsz_raw; % raw volume dimensions (x,y,z,t)

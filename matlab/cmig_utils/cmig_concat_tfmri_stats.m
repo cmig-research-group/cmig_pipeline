@@ -54,6 +54,9 @@ function [outdir,errcode,errmsg] = cmig_concat_tfmri_stats(participant_id,sessio
 %     {default = {'Roll' 'Pitch' 'Yaw' 'dS' 'dL' 'dP'}}
 %   'deriv_flag': [0|1] motion derivatives were included
 %     {default = 1}
+%   'tmpdir': directory holding the deconvolution outputs
+%     empty: the analyze_func_{task} subdir of outdir
+%     {default = []}
 %   'forceflag': [0|1] overwrite existing output files {default = 0}
 %
 % Output:
@@ -82,13 +85,8 @@ function [outdir,errcode,errmsg] = cmig_concat_tfmri_stats(participant_id,sessio
 %   both places together.
 %
 % Created:  09/07/2026 by Don Hagler
-% Prev Mod: 09/07/2026 by Don Hagler
-% Prev Mod: 09/08/2026 by Don Hagler
-% Prev Mod: 09/16/2026 by Don Hagler
-% Prev Mod: 09/17/2026 by Don Hagler
-% Prev Mod: 10/21/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -116,6 +114,7 @@ parms = mmil_args2parms(varargin,{...
   'fname_motion',[],[],...
   'motion_labels',{'Roll' 'Pitch' 'Yaw' 'dS' 'dL' 'dP'},[],...
   'deriv_flag',true,[false true],...
+  'tmpdir',[],[],...
   'forceflag',false,[false true],...
 ...
   'modality','func',[],...
@@ -123,7 +122,10 @@ parms = mmil_args2parms(varargin,{...
 
 outdir = sprintf('%s/%s/%s/%s',...
   parms.output_rootdir,parms.participant_id,parms.session_id,parms.modality);
-tmpdir = sprintf('%s/analyze_%s_%s',outdir,parms.modality,parms.task);
+tmpdir = parms.tmpdir;
+if isempty(tmpdir)
+  tmpdir = sprintf('%s/analyze_%s_%s',outdir,parms.modality,parms.task);
+end
 mmil_mkdir(outdir);
 
 % get condnames (conditions + contrasts) from deconvolution output

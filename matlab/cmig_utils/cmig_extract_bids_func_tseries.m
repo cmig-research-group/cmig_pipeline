@@ -23,10 +23,8 @@ function cmig_extract_bids_func_tseries(fnames_data,fnames_info,fspath,outdir,va
 %     {default = 0}
 %
 % Created:  05/20/2026 by Don Hagler
-% Prev Mod: 05/20/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 09/07/2026 by Don Hagler
-% Last Mod: 10/21/2026 by Don Hagler
+% Prev Mod: 10/21/2026 by Don Hagler
+% Last Mod: 12/01/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -58,7 +56,7 @@ for s=1:length(fnames_data)
   % get registration matrix
   M_reg = cmig_get_reg_T1w(scan_info);
   if isempty(M_reg)
-    error('RegistrationMatrixT1w missing from %s',fname_info);
+    error('RegistrationMatrixT1w null or missing in %s: no registration to a T1w (e.g., T2w-only session)',fname_info);
   end
   % create per-scan directory in outdir
   [~,fstem] = cmig_get_fileparts(fname_data);

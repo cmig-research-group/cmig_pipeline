@@ -36,7 +36,8 @@ and so onset zero point, is unknown.
 
 REC is not a taskname in eprime.csv. It is carried by the nBack rows, whose
 own eprime_file_name is the WM file and whose eprime_extra_file_name is the
-REC file; both are read under their own names rather than being renamed.
+REC file; both are read under their own names rather than being renamed. The
+REC block types come from every WM file of the session, beh/ ones included.
 
 Usage:
   cmig_convert_abcd_eprime.py --participant_id sub-XXXXXXXX \\
@@ -47,10 +48,8 @@ Exit status is 0 when no requested task failed. A task with no rows is skipped
 rather than failed -- about 5% of sessions lack one.
 
 Created:  08/03/2026 by Don Hagler
-Prev mod: 09/28/2026 by Don Hagler
-Prev mod: 09/29/2026 by Don Hagler
-Prev mod: 10/01/2026 by Don Hagler
-Last mod: 10/05/2026 by Don Hagler
+Prev mod: 10/05/2026 by Don Hagler
+Last mod: 12/05/2026 by Don Hagler
 """
 
 from __future__ import print_function
@@ -279,6 +278,50 @@ def pcinfo_scan_runs(pcinfo_rows, event, task):
     return dict((uid, i + 1) for i, uid in enumerate(ranked))
 
 
+def _field(row, name):
+    return (row.get(name) or '').strip()
+
+
+def rec_wm_files(rows, fname_rec):
+    """The WM files whose stimuli give fname_rec's block types, in order.
+
+    rows are the session's nBack rows, scan rows and rows without a scan
+    (beh/) alike. A REC file of the participant (eprime_extra_pguid_match
+    not 0) takes every WM file of the participant's in the session; one of
+    another participant's (0) only the WM files of the rows naming it. Order:
+    the first of those on a row naming the REC file, then scan rows by
+    SeriesTime, then rows without a scan; eprime_to_events takes a stimulus's
+    block type from the first file that has it.
+    """
+    def wm_ok(r):
+        fn = _field(r, 'eprime_file_name')
+        return (fn and fn.upper() != 'NA' and
+                _field(r, 'eprime_file_found') == '1')
+
+    def stime(r):
+        try:
+            return float(_field(r, 'SeriesTime'))
+        except ValueError:
+            return float('inf')
+
+    naming = [r for r in rows
+              if _field(r, 'eprime_extra_file_name') == fname_rec]
+    if any(_field(r, 'eprime_extra_pguid_match') == '0' for r in naming):
+        pool = [r for r in naming if wm_ok(r)]
+    else:
+        pool = [r for r in rows
+                if wm_ok(r) and _field(r, 'eprime_pguid_match') == '1']
+    first = [r for r in naming if any(r is q for q in pool)][:1]
+    scan = sorted([r for r in pool if _field(r, 'VisitID')], key=stime)
+    noscan = [r for r in pool if not _field(r, 'VisitID')]
+    fnames = []
+    for r in first + scan + noscan:
+        fn = _field(r, 'eprime_file_name')
+        if fn not in fnames:
+            fnames.append(fn)
+    return fnames
+
+
 def build_candidates(task, rows, scanner_info, bold_runs=None,
                      bold_scanner=None, verbose=True):
     """Return one candidate dict per distinct E-Prime file for this task.
@@ -306,13 +349,12 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
         seen = set()
         for row in rows:
             fname_rec = (row.get('eprime_extra_file_name') or '').strip()
-            fname_wm = (row.get('eprime_file_name') or '').strip()
             if not fname_rec or fname_rec.upper() == 'NA' or fname_rec in seen:
                 continue
             seen.add(fname_rec)
             cands.append({
                 'fname': fname_rec,
-                'fname_wm': fname_wm or None,
+                'fname_wm': rec_wm_files(rows, fname_rec) or None,
                 'run_numbers': None,
                 'run_times': None,
                 'no_scan_match': False,   # REC always routes to beh/

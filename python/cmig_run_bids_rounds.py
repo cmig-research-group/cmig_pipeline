@@ -40,6 +40,8 @@ A round:
       status errmsg matching the error rule rs_memory) counts in
       jobs.tsv's oom, and its retries get clustmem x retry_mem_factor^oom
       (oom up to max_failures)
+      where a job of a type ended, the session's row of a type that runs
+      after it (after), if done, is set changed, to be checked again
    5. returns a done session to the candidates (state changed) where its
       rawdata scans.tsv or an events file changed after its last job was
       submitted or it was last found done; mkjobs then makes a job only for
@@ -51,20 +53,44 @@ A round:
       user's jobs there
    9. for each job type in turn: takes candidate sessions (ready in
       sessions.tsv and, with ready_file, in that list; no job of the type
-      running, not done or held), assigns a device to each new participant,
-      and writes a job script for each that has work left into the type's
-      batchdir of the round; the first time a round uses a device's roots,
+      running, not done or held; no job of a linked type queued or running;
+      for a type with after, that type's row done or held and the inputs
+      ready), assigns a device to each new participant, and writes a job
+      script for each that has work left, while a cluster has room for it,
+      into the type's batchdir of the round (a type with light: light or
+      not is decided from the status files first, and a candidate that is
+      not light is passed over once no cluster has room for it); the first
+      time a round uses a
+      device's roots,
       it creates them and writes their dataset_description.json files and
       the atlas where missing
       (mkjobs write_root_files, with the opts dataset_name and FS_version);
       with an image, the round first computes its sha256 (passed to the
       jobs for the status files) and reads its versions.json (for
       GeneratedBy), once for the types sharing an image
-  10. hands the type's jobs out one at a time to the cluster (of the type's)
-      with the most quota left, and submits them (one ssh per cluster and
-      type)
+  10. hands each job to the cluster (of the type's, or of its light ones)
+      with the most room left (the cluster's quota, the type's job_limit
+      there, which light jobs neither take nor are held by), and submits
+      them (one ssh per cluster and type); then steps 9 and 10 again for
+      each type on its fill_clusters, where every other type ran out of
+      candidates
   11. writes the tables (each to .new, then renamed; changed ones copied to
       history/), a rounds.tsv row and the round's log
+
+Node-local tmp (a job type's opts local_tmp_flag 1, cmig_mkjobs_bids_pipeline
+--local_tmp_flag): the jobs put the modules' temporary directories in a
+per-job folder on node-local disk where there is room (cmig_local_tmp.bash,
+which echoes its choice to the job's .out). After a job that used it ended
+failed or lost, the session's later jobs of the type use the NFS tmp
+(jobs.tsv tmp_nfs 1), until a job ends done. Once every
+local_tmp_sweep_hours (default 24; the time of the last sweep per cluster
+in local_tmp_sweep.json), after settling, the round sweeps the leftover
+folders on each cluster the local-tmp types use: one job pinned to each
+node that is up, that removes that node's jobs/{host}_{jobid} folders whose
+job is not in the user's queue and which were last changed an hour or more
+before the sweep's list was written (the list made from the round's query,
+written into the sweep's batchdir, sweep_<prefix>_<stamp>); a node with a
+sweep job of this run still queued gets none.
 
 With --dry_run 1 nothing is submitted or cancelled and the tables are
 written to <rundir>/dry_run/ instead.
@@ -111,7 +137,35 @@ Job types (config job_types; without it, one type from the top level):
   prefixes (job names) must differ, neither prefix + '_' starting the
   other's; clusters (default: all enabled); clustmem and clustcpu, one
   value or {cluster: value}, else the cluster's in clusters.tsv. The
-  top-level prefix names the round's log.
+  top-level prefix names the round's log. Optional:
+  after         the name of a type listed before it whose job must have run
+                first: a session is a candidate for this type only where
+                that type's row is done or held and the script's input_steps
+                are ready (cmig_mkjobs_bids_pipeline.inputs_ready, e.g. proc
+                anat succeeded and the recon ended); where that row is held
+                and they are not, this type's row is held too ("waiting on
+                the <type> job: ..."). Neither type is made for a session
+                while the other has a job queued or running. When a job of
+                the first type ends, the session's row of this type, where
+                done (or held waiting), is set changed, so it is checked again
+  job_limit     the type's own jobs queued or running on a cluster at most
+                (one value, or {cluster: value}; a cluster left out: no
+                limit of the type's), within the cluster's quota
+  fill_clusters clusters on which the type takes the quota left only once
+                every other type has no candidates left in the round (e.g.
+                the dwi jobs on SGE behind the main jobs, the main jobs on
+                brightcluster1 behind the dwi jobs)
+  light         {"done_step": a step table name, "clustcpu": N, "clustmem":
+                value or {cluster: value}, "clusters": [...]}: a job whose
+                done_step has errcode 0 and is not stale (judged before its
+                script is written) and is not deleted by the job runs at
+                clustcpu (and clustmem, where given) on any of clusters
+                (default: every enabled one), e.g. a dwi job left with its
+                post QC only; it is bounded by the clusters' quotas, not by
+                the type's job_limit (jobs.tsv's light column); an nproc
+                dwi_n_cpus is LIGHT_NPROC in its script
+  A round makes the types in the order listed on their clusters (not the
+  fill_clusters), then, in the same order, each type on its fill_clusters.
 
 Created:  10/29/2026 by Don Hagler
 Prev mod: 10/29/2026 by Don Hagler
@@ -124,10 +178,14 @@ Prev mod: 11/16/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
 Prev mod: 11/20/2026 by Don Hagler
 Prev mod: 11/21/2026 by Don Hagler
-Last mod: 11/23/2026 by Don Hagler
+Prev mod: 11/23/2026 by Don Hagler
+Prev mod: 11/26/2026 by Don Hagler
+Prev mod: 11/28/2026 by Don Hagler
+Last mod: 11/30/2026 by Don Hagler
 """
 
 import argparse
+import csv
 import datetime
 import fcntl
 import getpass
@@ -207,15 +265,27 @@ CONFIG_DEFAULTS = {
     #   that order; None: one type, from script_name, prefix, opts and
     #   device_roots above
     'job_types': None,
+    # hours between sweeps of the node-local tmp leftovers (types with opts
+    #   local_tmp_flag 1)
+    'local_tmp_sweep_hours': 24.0,
 }
 # the keys of a job type; those also at the top level default to its value
 TYPE_KEYS = ['name', 'script_name', 'prefix', 'opts', 'device_roots',
-             'clusters', 'clustmem', 'clustcpu']
+             'clusters', 'clustmem', 'clustcpu', 'after', 'job_limit',
+             'fill_clusters', 'light']
+LIGHT_KEYS = ['done_step', 'clustcpu', 'clustmem', 'clusters']
+# a light job's dwi_n_cpus where the type's is nproc: the fewest proc dwi
+#   takes (light_opts)
+LIGHT_NPROC = 2
+# the errmsg of a row held while the type it runs after is held without its
+#   inputs ready
+WAIT_PREFIX = 'waiting on the {0} job: '
+
 TYPE_TOP_KEYS = ['script_name', 'prefix', 'opts', 'device_roots']
 
 JOB_COLUMNS = ['participant_id', 'session_id', 'job_type', 'device', 'state',
                'attempts', 'failures', 'lost', 'stale', 'oom', 'cluster', 'jobid',
-               'jobname', 'batchdir', 'clustmem', 'submit_date', 'state_date', 'checked_date', 'mem_gb', 'mem_type',
+               'jobname', 'batchdir', 'clustmem', 'light', 'tmp_nfs', 'submit_date', 'state_date', 'checked_date', 'mem_gb', 'mem_type',
                'cores', 'cpu_hours', 'read_gb', 'write_gb', 'errmsg']
 # jobs.tsv columns from the accounting: (column, job_usage field, format)
 USAGE_COLUMNS = [('mem_gb', 'mem_gb', '{0:.3f}'), ('mem_type', 'mem_type', '{0}'),
@@ -228,12 +298,20 @@ ROUND_COLUMNS = ['date', 'duration_s', 'dry_run', 'queued', 'running', 'done',
                  'failed', 'lost', 'held', 'missing', 'changed', 'stale',
                  'settled', 'adopted', 'reopened', 'cancelled', 'submitted', 'assigned', 'unassigned',
                  'clusters', 'devices', 'finished', 'mem_gb_median',
-                 'cores_median', 'write_gb_total', 'read_gb_total', 'errors']
+                 'cores_median', 'write_gb_total', 'read_gb_total', 'errors',
+                 'types']
 IN_QUEUE = ('queued', 'running')
 NOT_CANDIDATE = ('queued', 'running', 'done', 'held', 'missing')
 JOBNAME_RE = re.compile(r'_job_\d+_(sub-[^_]+)_(ses-[^_]+)$')
 # MATLAB's out of memory error, in a job's .out or .err
 OOM_LOG_RE = re.compile(r'\bOut of memory\b')
+# cmig_local_tmp.bash's line in a job's .out when the job used node-local tmp
+LOCAL_TMP_RE = re.compile(r'^cmig_local_tmp: local tmp ', re.MULTILINE)
+# the sweep jobs' batchdir and job names, and the sweep times' file
+SWEEP_BATCH = 'sweep_{0}_{1}'
+SWEEP_JOB = 'sweep_{0}'
+SWEEP_FILE = 'local_tmp_sweep.json'
+SWEEP_MEM = '1G'
 # the closing line of a job that ran to its end through run.py
 RUNPY_END_RE = re.compile(r'^run\.py: (\d+) of \d+ \S+( \S+)? failed\s*$', re.MULTILINE)
 ERROR_LINE_RE = re.compile(r': ERROR: ')
@@ -241,6 +319,27 @@ ERROR_LINE_RE = re.compile(r': ERROR: ')
 #   status errmsg gets the memory raise
 RESOURCE_CLASS = 'resource'
 OOM_RULES = ('rs_memory',)
+
+
+# control characters (NUL, tab, newline, ...) in a jobs.tsv cell; NUL from
+#   job output breaks python's csv reader
+_CTRL_RE = re.compile(r'[\x00-\x1f\x7f]+')
+
+
+def clean_text(val):
+    """A str value with control characters replaced by one space each run."""
+    if not isinstance(val, str):
+        return val
+    return _CTRL_RE.sub(' ', val.replace('\x00', ''))
+
+
+def read_jobs_tsv(fname):
+    """read_tsv of jobs.tsv, with NUL bytes dropped."""
+    if not os.path.isfile(fname):
+        return []
+    with open(fname, errors='replace') as fid:
+        lines = (line.replace('\x00', '') for line in fid)
+        return [dict(r) for r in csv.DictReader(lines, delimiter='\t')]
 
 
 def _now():
@@ -362,8 +461,26 @@ def job_types(config):
                 not jt['opts'].get('image'):
             raise ValueError('config.json: ' + where + mkjobs.IMAGE_ONLY_MSG.format(
                 jt['script_name']))
-        if jt['clusters'] is not None and not isinstance(jt['clusters'], list):
-            raise ValueError('config.json: {0}clusters must be a list'.format(where))
+        for key in ('clusters', 'fill_clusters'):
+            if jt[key] is not None and not isinstance(jt[key], list):
+                raise ValueError('config.json: {0}{1} must be a list'.format(
+                    where, key))
+        jt['fill_clusters'] = jt['fill_clusters'] or []
+        if jt['light'] is not None:
+            light = jt['light']
+            if not isinstance(light, dict) or not light.get('done_step'):
+                raise ValueError('config.json: {0}light must be an object with '
+                                 'done_step'.format(where))
+            unknown = sorted(set(light) - set(LIGHT_KEYS))
+            if unknown:
+                raise ValueError('config.json: {0}light: unknown keys {1}'.format(
+                    where, ' '.join(unknown)))
+            if light['done_step'] not in mkjobs.STALE_STEPS:
+                raise ValueError('config.json: {0}light: unknown done_step '
+                                 '{1}'.format(where, light['done_step']))
+        if jt['after'] is not None and jt['after'] not in [t['name'] for t in types]:
+            raise ValueError('config.json: {0}after: {1} is not a type listed '
+                             'before it'.format(where, jt['after']))
         types.append(jt)
     names = [jt['name'] for jt in types]
     if len(set(names)) != len(names):
@@ -401,6 +518,42 @@ def type_cluster_value(jt, cluster, key, default):
     if val is None or str(val).strip() == '':
         val = default
     return val
+
+
+def type_job_limit(jt, cluster_name):
+    """A job type's job_limit on a cluster, or None (no limit of the
+    type's)."""
+    val = jt.get('job_limit')
+    if isinstance(val, dict):
+        val = val.get(cluster_name)
+    if val is None or str(val).strip() == '':
+        return None
+    return _int(val)
+
+
+def check_cpus(types, tables):
+    """Raise ValueError where a type's clustcpu (or its light clustcpu) on an
+    SGE cluster is one whole cores cannot match, an odd number above 1
+    (clu.sge_binding; 1 slot is unbound)."""
+    for jt in types:
+        for c in type_clusters(jt, tables):
+            if c['scheduler'] != 'sge':
+                continue
+            vals = [type_cluster_value(jt, c, 'clustcpu', 1)]
+            if (jt.get('light') or {}).get('clustcpu') not in (None, ''):
+                vals.append(jt['light']['clustcpu'])
+            for val in vals:
+                try:
+                    clu.sge_binding(_int(val, 1))
+                except ValueError as e:
+                    raise ValueError('{0}{1}: {2}'.format(_tag(jt), c['cluster'], e))
+
+
+def linked_types(jt, types):
+    """The names of the types a job type runs after or that run after it:
+    no two of them have a job of a session queued or running at once."""
+    return [t['name'] for t in types if t is not jt and
+            (t['name'] == jt.get('after') or t.get('after') == jt['name'])]
 
 
 def write_template(rundir):
@@ -448,7 +601,7 @@ class Tables(object):
                         if jt['script_name'] == script_name), names[0])
         self.jobs = {}
         self.other_jobs = []
-        for r in devmod.read_tsv(path('jobs.tsv')):
+        for r in read_jobs_tsv(path('jobs.tsv')):
             name = r.get('job_type') or ''
             if name not in names:
                 if name:
@@ -469,9 +622,10 @@ class Tables(object):
         path = lambda name: os.path.join(outdir, name)
         devmod.write_devices(path('devices.tsv'), self.devices)
         devmod.write_assignments(path('assignments.tsv'), self.assignments)
+        rows = [self.jobs[k] for k in sorted(self.jobs)] + self.other_jobs
         devmod.write_tsv(path('jobs.tsv'),
-                         [self.jobs[k] for k in sorted(self.jobs)] +
-                         self.other_jobs, JOB_COLUMNS)
+                         [{k: clean_text(v) for k, v in r.items()} for r in rows],
+                         JOB_COLUMNS)
         histdir = os.path.join(outdir, 'history')
         os.makedirs(histdir, exist_ok=True)
         for name in ['devices', 'assignments', 'jobs']:
@@ -497,7 +651,7 @@ def set_state(row, state, errmsg=None):
     row['state'] = state
     row['state_date'] = _now()
     if errmsg is not None:
-        row['errmsg'] = (errmsg or '').replace('\t', ' ').replace('\n', ' ')
+        row['errmsg'] = clean_text(errmsg or '')
 
 
 def device_dirs(config, jt, device):
@@ -629,6 +783,18 @@ def log_crash(row, script_name):
     return why
 
 
+def log_local_tmp(row):
+    """True where a job's .out shows it used node-local tmp."""
+    src = job_log_base(row)
+    if src is None:
+        return False
+    try:
+        with open(src + '.out', errors='replace') as fid:
+            return bool(LOCAL_TMP_RE.search(fid.read()))
+    except OSError:
+        return False
+
+
 def copy_job_logs(row, script_name, dirs, log):
     """Copy a settled job's .out and .err into each output root's logs/.
     Done here rather than in the job script, since a job's .out is still open
@@ -657,16 +823,19 @@ def copy_job_logs(row, script_name, dirs, log):
 
 
 def settle(tables, config, answers, devices_by_name, log, dry_run=False,
-           oom_why=None):
+           oom_why=None, settled=None):
     """Update the jobs in a queue; settle those that left one, each by its
     job type's script, roots, opts and delay flags. Returns (n_settled,
     n_adopted, the rows that ended done or failed, those that ended failed
     or lost). oom_why, a dict, gets {id(row): reason} for
-    each failed row with an out of memory status errmsg (status_oom)."""
+    each failed row with an out of memory status errmsg (status_oom);
+    settled, a list, gets every row settled."""
     types = {jt['name']: jt for jt in config['types']}
     n_settled = 0
     finished = []
     ended = []
+    if settled is None:
+        settled = []
     in_queue = {}
     for cluster, jobs in answers.items():
         for jobid, (name, state) in jobs.items():
@@ -693,16 +862,22 @@ def settle(tables, config, answers, devices_by_name, log, dry_run=False,
             jt['script_name'], row['participant_id'], row['session_id'],
             dirs, opts, delay_flags=jt['delay_flags'])
         n_settled += 1
+        settled.append(row)
         if status == 'pending':
             # a job that ran and crashed before writing a status counts as
             #   failed; one that never ran, or was killed, stays lost
-            crash = log_crash(row, jt['script_name'])
+            crash = log_crash(row, mkjobs.run_name(jt['script_name']))
             if crash:
                 status, errmsg = 'failed', crash
         if status in ('done', 'failed'):
             finished.append(row)
         if status != 'done' and status != 'stale':
             ended.append(row)
+            # a failed attempt with node-local tmp: the next uses the NFS tmp
+            if log_local_tmp(row):
+                row['tmp_nfs'] = '1'
+        elif status == 'done':
+            row['tmp_nfs'] = ''
         if status == 'done':
             set_state(row, 'done', '')
         elif status == 'failed':
@@ -993,26 +1168,207 @@ def reopen_changed(tables, config, log):
     return n
 
 
+def after_settle(tables, config, settled, log):
+    """Where a job of a type ended (settled this round), set the session's
+    row of each type that runs after it changed if done, or held waiting on
+    it, so that type checks it again (e.g. proc dwi is stale where the main
+    job reran proc anat); returns their number."""
+    n = 0
+    for row in settled:
+        for jt in config['types']:
+            if jt.get('after') != row['job_type']:
+                continue
+            other = tables.jobs.get((row['participant_id'], row['session_id'],
+                                     jt['name']))
+            if other is None:
+                continue
+            wait = WAIT_PREFIX.format(row['job_type'])
+            if other.get('state') == 'done' or (
+                    other.get('state') == 'held' and
+                    (other.get('errmsg') or '').startswith(wait)):
+                set_state(other, 'changed', '{0} job ended'.format(row['job_type']))
+                n += 1
+    if n:
+        log('{0} rows set changed: the job of the type they run after '
+            'ended'.format(n))
+    return n
+
+
+def gate_after(tables, config, jt, pairs, devices_by_name, log):
+    """For a type that runs after another: the pairs whose row of that type
+    is done or held and whose inputs are ready (mkjobs.inputs_ready); where
+    that row is held and the inputs are not ready, this type's row is held
+    (WAIT_PREFIX). Returns (the pairs, the number held)."""
+    first = jt['after']
+    keep = []
+    n_held = 0
+    for pid, sid in pairs:
+        frow = tables.jobs.get((pid, sid, first))
+        if frow is None or frow.get('state') not in ('done', 'held'):
+            continue
+        device = devices_by_name.get(frow.get('device'))
+        if device is None:
+            continue
+        dirs = device_dirs(config, jt, device)
+        ready, why = mkjobs.inputs_ready(jt['script_name'], pid, sid, dirs)
+        if ready:
+            keep.append((pid, sid))
+        elif frow.get('state') == 'held':
+            row = tables.job(pid, sid, jt['name'])
+            if not row.get('device'):
+                row['device'] = frow.get('device')
+            set_state(row, 'held', WAIT_PREFIX.format(first) + why)
+            n_held += 1
+    if n_held:
+        log('{0}{1} held: the {2} job is held, its outputs not ready'.format(
+            _tag(jt), n_held, first))
+    return keep, n_held
+
+
 def candidates(tables, config, jt, eligible):
     """The (participant, session) pairs to consider for a job type, in the
-    config order."""
+    config order: no job of the type running, not done or held, and no job
+    of a linked type (linked_types) queued or running."""
     pairs = [(pid, sid) for pid in eligible for sid in eligible[pid]]
     if config['order'] == 'session':
         pairs.sort(key=lambda p: (p[1], p[0]))
     else:
         pairs.sort()
+    linked = linked_types(jt, config['types'])
     return [p for p in pairs
             if tables.jobs.get((p[0], p[1], jt['name']), {}).get('state')
-            not in NOT_CANDIDATE]
+            not in NOT_CANDIDATE and
+            not any(tables.jobs.get((p[0], p[1], t), {}).get('state') in IN_QUEUE
+                    for t in linked)]
 
 
-def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
-              running_by_device, no_device, image_info, log):
-    """Write a job type's job scripts for up to quota_total candidates;
-    return their [(job_name, row)] and the number of participants assigned.
-    no_device (shared by the types) collects the participants no device
-    took; image_info ({image: (sha256, versions)}) shares an image's
-    sha256 between the types."""
+def waiting_after(tables, jt):
+    """The sessions eligible for the type jt whose row of the type jt runs
+    after is done or held and whose row of jt is neither final nor in a
+    queue (no job yet)."""
+    n = 0
+    eligible = jt.get('eligible') or {}
+    for (pid, sid, name), row in tables.jobs.items():
+        if name != jt['after'] or row.get('state') not in ('done', 'held'):
+            continue
+        if sid not in eligible.get(pid, ()):
+            continue
+        other = tables.jobs.get((pid, sid, jt['name']), {})
+        if other.get('state') not in NOT_CANDIDATE:
+            n += 1
+    return n
+
+
+class Placer(object):
+    """The clusters' quotas left this round (shared by the types), the round's
+    limit, and each type's job_limit per cluster: place() picks a job's
+    cluster, the one with the most room among those it may use. A light job
+    is bounded by the cluster's quota only: it neither counts against nor is
+    held by its type's job_limit (jobs.tsv's light column)."""
+
+    def __init__(self, tables, config, quotas, quota_total):
+        self.left = dict(quotas)
+        self.total = quota_total
+        # each type's jobs queued or running per cluster, before this round,
+        #   but its light ones (a row without light, from before the column:
+        #   counted)
+        self.own = {}
+        for row in tables.jobs.values():
+            if row.get('state') in IN_QUEUE and str(row.get('light') or '') != '1':
+                key = (row.get('job_type'), row.get('cluster'))
+                self.own[key] = self.own.get(key, 0) + 1
+        self.clusters = [c['cluster'] for c in tables.clusters]
+        self.tables = tables
+
+    def room(self, jt, cluster, light=False):
+        if self.total <= 0 or cluster not in self.left:
+            return 0
+        room = self.left[cluster]
+        lim = None if light else type_job_limit(jt, cluster)
+        if lim is not None:
+            room = min(room, lim - self.own.get((jt['name'], cluster), 0))
+        return max(room, 0)
+
+    def light_clusters(self, jt):
+        light = jt.get('light') or {}
+        return [c for c in self.clusters
+                if not light.get('clusters') or c in light['clusters']]
+
+    def any_room(self, jt, clusters):
+        """True where a job of the type (or a light one) fits somewhere."""
+        return self.heavy_room(jt, clusters) or bool(
+            jt.get('light') and any(self.room(jt, c, True) > 0
+                                    for c in self.light_clusters(jt)))
+
+    def heavy_room(self, jt, clusters):
+        """True where a job of the type that is not light fits somewhere."""
+        return any(self.room(jt, c) > 0 for c in clusters)
+
+    def place(self, jt, clusters, light=False):
+        """The cluster for one job (light: any of the light clusters), its
+        room taken; None where none has room."""
+        cands = self.light_clusters(jt) if light else list(clusters)
+        rooms = [(self.room(jt, c, light), c) for c in sorted(set(cands))]
+        rooms = [r for r in rooms if r[0] > 0]
+        if not rooms:
+            return None
+        best = max(r for r, _ in rooms)
+        c = next(c for r, c in rooms if r == best)
+        self.left[c] -= 1
+        self.total -= 1
+        if not light:
+            self.own[(jt['name'], c)] = self.own.get((jt['name'], c), 0) + 1
+        return c
+
+
+def light_job(jt, pid, sid, dirs, deleted):
+    """True where a job of the type is light: the type's light done_step has
+    errcode 0 and the job does not delete its outputs."""
+    light = jt.get('light')
+    if not light or light['done_step'] in deleted:
+        return False
+    return mkjobs.step_ok(light['done_step'], pid, sid, dirs)
+
+
+def light_precheck(jt, pid, sid, dirs, opts, errflag):
+    """Before a job script is written: True where the job will be light, as
+    light_job then finds it: the light done_step has errcode 0, is not stale
+    (mkjobs.step_current), and errflag's deletion leaves its outputs
+    (mkjobs.errflag_deleted_steps; a retry with no failed status deletes
+    nothing)."""
+    light = jt.get('light')
+    if not light or not mkjobs.step_current(light['done_step'], pid, sid, dirs, opts):
+        return False
+    if errflag < 1:
+        return True
+    gone = mkjobs.errflag_deleted_steps(jt['script_name'], pid, sid, dirs, opts,
+                                        errflag, delay_flags=jt.get('delay_flags'))
+    return gone is not None and light['done_step'] not in gone
+
+
+def light_opts(opts):
+    """A light job's options: an nproc option (dwi_n_cpus) set to
+    LIGHT_NPROC, since a light job on 1 SGE slot is unbound (nproc: every
+    CPU of the host) and should its done_step run after all (outputs found
+    incomplete in the job), it then runs at that many threads."""
+    out = dict(opts)
+    for key in mkjobs.NPROC_OPTS:
+        if out.get(key) == mkjobs.NPROC_VALUE:
+            out[key] = LIGHT_NPROC
+    return out
+
+
+def make_jobs(tables, config, jt, placer, clusters, batchdir, df_failed,
+              running_by_device, no_device, image_info, log, pairs=None,
+              counter=None):
+    """Write a job type's job scripts for its candidates (or pairs) while a
+    cluster has room for them (placer, on clusters, or a light job on the
+    light clusters); return their [(job_name, row, cluster, light)], the
+    number of participants assigned, and whether the candidates ran out
+    (rather than the room). no_device (shared by the types) collects the
+    participants no device took; image_info ({image: (sha256, versions)})
+    shares an image's sha256 between the types; counter ({type: n}) numbers
+    the type's jobs in its batchdir over the round's passes."""
     script_name = jt['script_name']
     opts = jt['job_opts']
     eligible = jt['eligible']
@@ -1021,9 +1377,13 @@ def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
     checked = set()
     made = []
     n_assigned = 0
-    pairs = candidates(tables, config, jt, eligible)
+    if counter is None:
+        counter = {}
+    if pairs is None:
+        pairs = candidates(tables, config, jt, eligible)
+    exhausted = True
     # the image's sha256 and versions, once per round with jobs to make
-    if pairs and quota_total > 0:
+    if pairs and placer.any_room(jt, clusters):
         image = opts.get('image')
         if image in image_info and 'image_sha256' not in opts:
             opts['image_sha256'], opts['image_versions'] = image_info[image]
@@ -1031,8 +1391,10 @@ def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
         if image:
             image_info[image] = (opts.get('image_sha256'),
                                  opts.get('image_versions'))
+    n_skipped = 0
     for pid, sid in pairs:
-        if len(made) >= quota_total:
+        if not placer.any_room(jt, clusters):
+            exhausted = False
             break
         if pid in no_device:
             continue
@@ -1049,6 +1411,18 @@ def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
         if device['device'] in df_failed:
             continue
         dirs = device_dirs(config, jt, device)
+        key = (pid, sid, jt['name'])
+        old = tables.jobs.get(key) or {}
+        # a retry after a failure deletes outputs: errflag 1, then 2
+        errflag = min(_int(old.get('failures')), 2) if old.get('state') == 'failed' else 0
+        # light or not, from the status files, before any script is written:
+        #   once no cluster has room for a job that is not light, those
+        #   candidates are passed over (the next round makes them)
+        pre_light = light_precheck(jt, pid, sid, dirs, opts, errflag)
+        if jt.get('light') and not pre_light and not placer.heavy_room(jt, clusters):
+            exhausted = False
+            n_skipped += 1
+            continue
         if device['device'] not in checked:
             mkjobs.check_dirs(script_name, dirs)
             # kept where they exist, so only the first round writes them
@@ -1058,14 +1432,20 @@ def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
                     versions=opts.get('image_versions')):
                 log('{0}{1}: {2}'.format(_tag(jt), device['device'], msg))
             checked.add(device['device'])
+        new_row = key not in tables.jobs
         row = tables.job(pid, sid, jt['name'])
         row['device'] = device['device']
-        # a retry after a failure deletes outputs: errflag 1, then 2
-        errflag = min(_int(row.get('failures')), 2) if row.get('state') == 'failed' else 0
-        job_name = 'job_{0:04d}_{1}_{2}'.format(len(made) + 1, pid, sid)
+        n = counter.get(jt['name'], 0) + 1
+        job_name = 'job_{0:04d}_{1}_{2}'.format(n, pid, sid)
+        info = {}
+        # after a failed attempt with node-local tmp, the NFS tmp
+        nfs = opts.get('local_tmp_flag') and old.get('tmp_nfs') == '1'
+        row_opts = dict(opts, local_tmp_flag=0) if nfs else opts
         status, errmsg, fpath = mkjobs.make_session_job(
-            script_name, pid, sid, dirs, opts, batchdir, job_name,
-            errflag=errflag, newflag=True, delay_flags=delay_flags, verbose=False)
+            script_name, pid, sid, dirs,
+            light_opts(row_opts) if pre_light else row_opts,
+            batchdir, job_name, errflag=errflag, newflag=True,
+            delay_flags=delay_flags, verbose=False, info=info)
         if fpath is None:
             if status == 'done':
                 set_state(row, 'done', '')
@@ -1073,56 +1453,93 @@ def make_jobs(tables, config, jt, quota_total, batchdir, df_failed,
             elif status == 'missing':
                 set_state(row, 'missing', errmsg)
             elif status == 'failed':
-                # failed before the rounds saw it: retried with errflag 1 next
+                # failed before the rounds saw it (e.g. the dwi steps of a job
+                #   from before the dwi job was a type of its own): held
+                #   where every failing step is a refusal, as settle does,
+                #   else retried with errflag 1 next
                 row['failures'] = _int(row.get('failures')) + 1
-                set_state(row, 'failed', errmsg)
+                if not_processed(script_name, pid, sid, dirs, opts,
+                                 config['error_rules_loaded']):
+                    set_state(row, 'held', errmsg)
+                else:
+                    set_state(row, 'failed', errmsg)
+            elif new_row:
+                tables.jobs.pop(key)
             continue
-        made.append((job_name, row))
-    return made, n_assigned
+        # light only as the pre-check found it, so a light job always has
+        #   light_opts
+        light = pre_light and light_job(jt, pid, sid, dirs, info.get('deleted', set()))
+        if pre_light and not light:
+            # not light after all (the job deletes the done_step's outputs):
+            #   written again with the type's options, placed as any other
+            log('{0}{1} {2}: not light after all ({3} deleted)'.format(
+                _tag(jt), pid, sid, jt['light']['done_step']))
+            status, errmsg, fpath = mkjobs.make_session_job(
+                script_name, pid, sid, dirs, row_opts, batchdir, job_name,
+                errflag=errflag, newflag=True, delay_flags=delay_flags,
+                verbose=False, info=info)
+            if fpath is None:
+                if new_row:
+                    tables.jobs.pop(key)
+                continue
+        cluster = placer.place(jt, clusters, light)
+        if cluster is None:
+            # no room for a job of this kind: the next round makes it again
+            exhausted = False
+            os.remove(fpath)
+            if new_row:
+                tables.jobs.pop(key)
+            continue
+        counter[jt['name']] = n
+        made.append((job_name, row, cluster, light))
+    if n_skipped:
+        log('{0}{1} candidates passed over: no room for a job that is not '
+            'light'.format(_tag(jt), n_skipped))
+    return made, n_assigned, exhausted
 
 
-def distribute(made, quotas):
-    """{cluster: [(job_name, row)]}: one job at a time to the cluster with
-    the most quota left."""
-    left = dict(quotas)
-    out = {c: [] for c in quotas}
-    for item in made:
-        c = max(sorted(left), key=lambda k: left[k]) if left else None
-        if c is None or left[c] <= 0:
-            break
-        out[c].append(item)
-        left[c] -= 1
-    return out
-
-
-def submit(tables, config, jt, batchdir, by_cluster, dry_run, log):
+def submit(tables, config, jt, batchdir, made, dry_run, log):
     """Submit each cluster's jobs of a job type, at the type's clustmem and
-    clustcpu there (else the cluster's), a job that ran out of memory before
-    at clustmem x retry_mem_factor^oom; record those with a job id as
-    queued."""
+    clustcpu there (else the cluster's; a light job at the light ones, where
+    given), a job that ran out of memory before at clustmem x
+    retry_mem_factor^oom; record those with a job id as queued."""
     n = 0
     tag = _tag(jt)
     clusters = {c['cluster']: c for c in tables.clusters}
     batchname = os.path.basename(batchdir)
+    light = jt.get('light') or {}
+    by_cluster = {}
+    for item in made:
+        by_cluster.setdefault(item[2], []).append(item)
     for cluster, items in sorted(by_cluster.items()):
-        if not items:
-            continue
         c = clusters[cluster]
-        names = [j for j, _ in items]
-        with open(os.path.join(batchdir, 'scriptlist_{0}.txt'.format(cluster)), 'w') as fid:
+        names = [j for j, _, _, _ in items]
+        # appended: a type may submit to a cluster in two passes of a round
+        with open(os.path.join(batchdir, 'scriptlist_{0}.txt'.format(cluster)), 'a') as fid:
             fid.write(''.join(j + '\n' for j in names))
         base = str(type_cluster_value(jt, c, 'clustmem', '60G'))
+        cpu = _int(type_cluster_value(jt, c, 'clustcpu', 1), 1)
+        lbase = light.get('clustmem')
+        if isinstance(lbase, dict):
+            lbase = lbase.get(cluster)
+        lbase = str(lbase) if lbase not in (None, '') else base
+        lcpu = _int(light.get('clustcpu'), cpu) if light.get('clustcpu') not in (None, '') \
+            else cpu
         mems = {}
-        for job_name, row in items:
+        cpus = {}
+        bases = {}
+        for job_name, row, _, is_light in items:
+            b = lbase if is_light else base
+            bases[job_name] = b
             k = oom_exponent(row, config)
-            mems[job_name] = clu.scale_mem(base, config['retry_mem_factor'] ** k) \
-                if k else base
+            mems[job_name] = clu.scale_mem(b, config['retry_mem_factor'] ** k) \
+                if k else b
+            cpus[job_name] = lcpu if is_light else cpu
         ids = clu.submit_jobs(cluster, c['scheduler'], batchdir, names, mems,
-                              _int(type_cluster_value(jt, c, 'clustcpu', 1), 1),
-                              cstr=c.get('cstr') or 'qcshjob', batchname=batchname,
-                              dry_run=dry_run)
+                              cpus, cstr=c.get('cstr') or 'qcshjob',
+                              batchname=batchname, dry_run=dry_run)
         n_id = 0
-        for job_name, row in items:
+        for job_name, row, _, is_light in items:
             jobid = ids.get(job_name)
             if jobid is None and not dry_run:
                 log('{0}{1}: no job id from {2}; back to the pool'.format(
@@ -1132,25 +1549,134 @@ def submit(tables, config, jt, batchdir, by_cluster, dry_run, log):
             row.update({'cluster': cluster, 'jobid': jobid or 'dry_run',
                         'jobname': '{0}_{1}'.format(batchname, job_name),
                         'batchdir': batchdir, 'clustmem': mems[job_name],
+                        'light': '1' if is_light else '0',
                         'submit_date': _now()})
             # the previous job's accounting
             row.update({col: '' for col, _, _ in USAGE_COLUMNS})
             row['attempts'] = _int(row.get('attempts')) + 1
             set_state(row, 'queued')
             n += 1
+        n_light = sum(1 for it in items if it[3])
+        lnote = ' ({0} light, {1} CPU)'.format(n_light, lcpu) if n_light else ''
         if dry_run:
-            log('{0}{1}: {2} jobs (dry run)'.format(tag, cluster, len(items)))
+            log('{0}{1}: {2} jobs{3} at {4} CPU (dry run)'.format(
+                tag, cluster, len(items), lnote, cpu))
         else:
-            log('{0}{1}: {2} jobs submitted{3}'.format(
-                tag, cluster, n_id, ', {0} without a job id'.format(len(items) - n_id)
+            log('{0}{1}: {2} jobs submitted{3}{4}'.format(
+                tag, cluster, n_id, lnote,
+                ', {0} without a job id'.format(len(items) - n_id)
                 if n_id < len(items) else ''))
-        raised = sorted(set(m for m in mems.values() if m != base))
+        raised = sorted(set(m for j, m in mems.items() if m != bases[j]))
         if raised:
             log('{0}{1}: {2} at a raised memory limit ({3}; clustmem {4}) after '
                 'running out of memory'.format(
-                    tag, cluster, sum(1 for m in mems.values() if m != base),
+                    tag, cluster, sum(1 for j, m in mems.items() if m != bases[j]),
                     ' '.join(raised), base))
     return n
+
+
+def local_tmp_clusters(tables, config):
+    """The enabled clusters the job types with local_tmp_flag 1 use (their
+    clusters, fill_clusters and light clusters)."""
+    names = set()
+    enabled = set(c['cluster'] for c in tables.clusters)
+    for jt in config['types']:
+        if not _int((jt.get('opts') or {}).get('local_tmp_flag')):
+            continue
+        names.update(c['cluster'] for c in type_clusters(jt, tables))
+        if jt.get('light'):
+            light = jt['light'].get('clusters') or sorted(enabled)
+            names.update(c for c in light if c in enabled)
+    return sorted(names)
+
+
+def sweep_local_tmp(tables, config, answers, rundir, stamp, dry_run, log):
+    """Where a cluster's last sweep (local_tmp_sweep.json) is
+    local_tmp_sweep_hours old or more, submit one job pinned to each of its
+    nodes that are up, removing that node's node-local tmp folders whose job
+    is not in the user's queue (the round's query); skip a node with a sweep
+    job of this run still queued. Returns the number of sweep jobs."""
+    clusters = [c for c in local_tmp_clusters(tables, config) if c in answers]
+    if not clusters:
+        return 0
+    fname = os.path.join(rundir, SWEEP_FILE)
+    try:
+        with open(fname) as fid:
+            last = json.load(fid)
+    except (OSError, ValueError):
+        last = {}
+    now = datetime.datetime.now()
+    hours = float(config['local_tmp_sweep_hours'])
+    due = [c for c in clusters if _parse_time(last.get(c)) is None or
+           (now - _parse_time(last.get(c))).total_seconds() >= hours * 3600]
+    if not due:
+        return 0
+    by_name = {c['cluster']: c for c in tables.clusters}
+    batchname = SWEEP_BATCH.format(config['prefix'], stamp)
+    batchdir = os.path.join(config['batchroot'], batchname)
+    prefix = 'sweep_{0}_'.format(config['prefix'])
+    n_total = 0
+    for cluster in due:
+        c = by_name[cluster]
+        nodes = clu.list_nodes(cluster, c['scheduler'])
+        if nodes is None:
+            log('{0}: no node list; local tmp sweep left for a later round'.format(
+                cluster))
+            continue
+        # a sweep job of this run still queued (e.g. a node that runs nothing)
+        queued = set(name[len(prefix):].split('_sweep_', 1)[-1]
+                     for name, state in answers[cluster].values()
+                     if name.startswith(prefix) and state == 'queued')
+        nodes = [h for h in nodes if h not in queued]
+        if dry_run:
+            log('{0}: local tmp sweep: {1} jobs (dry run)'.format(cluster, len(nodes)))
+            continue
+        os.makedirs(batchdir, exist_ok=True)
+        wrapper = mkjobs.copy_local_tmp_script(batchdir)
+        # the user's jobs on the cluster, queued or running, from the query
+        flist = os.path.join(batchdir, 'jobs_{0}.txt'.format(cluster))
+        with open(flist, 'w') as fid:
+            fid.write(''.join('{0}\n'.format(j.split('.')[0])
+                              for j in sorted(answers[cluster])))
+        names, pins = [], {}
+        for host in nodes:
+            name = SWEEP_JOB.format(host)
+            with open(os.path.join(batchdir, name + '.csh'), 'w') as fid:
+                fid.write('#!/bin/csh\n\nbash {0} --sweep {1}\n'.format(
+                    wrapper, flist))
+            names.append(name)
+            pins[name] = host
+        ids = clu.submit_jobs(cluster, c['scheduler'], batchdir, names,
+                              SWEEP_MEM, 1, cstr=c.get('cstr') or 'qcshjob',
+                              batchname=batchname, pins=pins)
+        log('{0}: local tmp sweep: {1} of {2} jobs submitted ({3})'.format(
+            cluster, len(ids), len(names), batchdir))
+        if ids:
+            last[cluster] = _now()
+        n_total += len(ids)
+    if not dry_run:
+        with open(fname + '.new', 'w') as fid:
+            json.dump(last, fid, indent=2)
+            fid.write('\n')
+        os.rename(fname + '.new', fname)
+    return n_total
+
+
+def type_counts(tables, config):
+    """rounds.tsv's types column: per job type, its rows by state (and, for a
+    type that runs after another, the sessions waiting for its job)."""
+    parts = []
+    for jt in config['types']:
+        states = {}
+        for (_, _, name), row in tables.jobs.items():
+            if name == jt['name']:
+                states[row.get('state')] = states.get(row.get('state'), 0) + 1
+        vals = ['{0}={1}'.format(k, states.get(k, 0))
+                for k in ('queued', 'running', 'done', 'held')]
+        if jt.get('after'):
+            vals.append('waiting={0}'.format(waiting_after(tables, jt)))
+        parts.append('{0}:{1}'.format(jt['name'] or '-', ','.join(vals)))
+    return ' '.join(parts)
 
 
 def round_row(tables, stamp, t0, dry_run, counts, answers, quotas, errors):
@@ -1212,15 +1738,23 @@ def run_round(rundir, dry_run=False, max_submit=None):
             _tag(jt), sum(len(v) for v in jt['eligible'].values()),
             len(jt['eligible'])))
 
+    check_cpus(types, tables)
     answers = query_clusters(tables, config, log)
     devices_by_name = {d['device']: d for d in tables.devices}
     oom_why = {}
+    settled = []
     n_settled, n_adopted, finished, ended = settle(
         tables, config, answers, devices_by_name, log, dry_run=dry_run,
-        oom_why=oom_why)
+        oom_why=oom_why, settled=settled)
     usage_summary, usage = record_usage(tables, finished, log, ended)
     mark_oom(ended, usage, config, log, oom_why)
+    after_settle(tables, config, settled, log)
     n_reopened = reopen_changed(tables, config, log)
+    try:
+        sweep_local_tmp(tables, config, answers, rundir, stamp, dry_run, log)
+    except (OSError, ValueError) as e:
+        errors.append('local tmp sweep: {0}'.format(e))
+        log('WARNING: local tmp sweep: {0}'.format(e))
 
     df_failed = devmod.update_df(tables.devices)
     for name in df_failed:
@@ -1240,35 +1774,58 @@ def run_round(rundir, dry_run=False, max_submit=None):
     log('quota: {0} ({1})'.format(quota_total, ' '.join(
         '{0}:{1}'.format(c, q) for c, q in sorted(quotas.items()))))
 
-    # the types in the order listed, sharing the quotas and the round's limit
-    left = dict(quotas)
+    # the types in the order listed, sharing the quotas and the round's limit:
+    #   first each on its clusters but its fill_clusters, then each on its
+    #   fill_clusters where every other type ran out of candidates
+    placer = Placer(tables, config, quotas, quota_total)
     no_device = set()
     image_info = {}
+    counter = {}
+    exhausted = {}
     n_assigned = n_submitted = 0
-    for jt in types:
-        tq = {c['cluster']: left[c['cluster']] for c in type_clusters(jt, tables)
-              if c['cluster'] in left}
-        type_total = min(sum(tq.values()), quota_total)
-        if len(types) > 1:
-            log('{0}quota: {1} ({2})'.format(_tag(jt), type_total, ' '.join(
-                '{0}:{1}'.format(c, q) for c, q in sorted(tq.items()))))
-        batchdir = os.path.join(config['batchroot'], '{0}_{1}{2}'.format(
-            jt['prefix'], stamp, '_dry_run' if dry_run else ''))
-        os.makedirs(batchdir, exist_ok=True)
-        made, n = make_jobs(tables, config, jt, type_total, batchdir, df_failed,
-                            running_by_device, no_device, image_info, log)
-        n_assigned += n
-        by_cluster = distribute(made, tq)
-        n_submitted += submit(tables, config, jt, batchdir, by_cluster, dry_run, log)
-        for c, items in by_cluster.items():
-            left[c] -= len(items)
-            quota_total -= len(items)
+    for npass in (1, 2):
+        for jt in types:
+            names = [c['cluster'] for c in type_clusters(jt, tables)]
+            if npass == 1:
+                clusters = [c for c in names if c not in jt['fill_clusters']]
+            else:
+                clusters = [c for c in names if c in jt['fill_clusters']]
+                others = [t['name'] for t in types if t is not jt]
+                if not clusters or not all(exhausted.get(t) for t in others):
+                    continue
+            if len(types) > 1:
+                log('{0}pass {1}: room {2}{3}'.format(
+                    _tag(jt), npass, ' '.join(
+                        '{0}:{1}'.format(c, placer.room(jt, c))
+                        for c in sorted(clusters)) or 'none',
+                    ' (light jobs: {0})'.format(' '.join(
+                        '{0}:{1}'.format(c, placer.room(jt, c, True))
+                        for c in sorted(placer.light_clusters(jt))))
+                    if jt.get('light') else ''))
+            batchdir = os.path.join(config['batchroot'], '{0}_{1}{2}'.format(
+                jt['prefix'], stamp, '_dry_run' if dry_run else ''))
+            os.makedirs(batchdir, exist_ok=True)
+            pairs = candidates(tables, config, jt, jt['eligible'])
+            if jt.get('after'):
+                pairs, _ = gate_after(tables, config, jt, pairs, devices_by_name,
+                                      log)
+            made, n, done_all = make_jobs(
+                tables, config, jt, placer, clusters, batchdir, df_failed,
+                running_by_device, no_device, image_info, log, pairs=pairs,
+                counter=counter)
+            if npass == 1:
+                exhausted[jt['name']] = done_all
+            n_assigned += n
+            n_submitted += submit(tables, config, jt, batchdir, made, dry_run, log)
     n_unassigned = len(no_device)
     if no_device:
         log('{0} participants found no device (max_frac {1}); their sessions '
             'wait'.format(len(no_device), config['max_frac']))
 
+    if len(types) > 1:
+        log('job types: {0}'.format(type_counts(tables, config)))
     counts = {'settled': n_settled, 'adopted': n_adopted, 'reopened': n_reopened,
+              'types': type_counts(tables, config),
               'cancelled': n_cancelled,
               'submitted': n_submitted, 'assigned': n_assigned,
               'unassigned': n_unassigned}

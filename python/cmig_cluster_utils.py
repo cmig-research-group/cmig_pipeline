@@ -7,11 +7,14 @@ Jobs are submitted with the same per-job sbatch/qsub lines as MMPS's qjobs
 (job name <batchname>_<job>, output in <batchdir>/pbsout, the job wrapper,
 e.g. qcshjob), all jobs for a cluster in one ssh call, and each job's id is
 read from its submit output. On slurm, --cpus-per-task is requested. On
-SGE, a job with clustcpu > 1 asks for that many slots (-pe smp) and is bound
-to as many cores (-binding linear), with h_vmem (a per-slot consumable) at
-clustmem / clustcpu and mem_free (a host free-memory check) at clustmem; a
-1-CPU job is submitted as in qjobs. clustmem may differ from job to job (a
-retry at a higher memory limit). ssh never reads the caller's stdin.
+SGE, a slot is a hardware thread and -binding binds whole cores (2 threads
+each): a job with clustcpu N > 1 (even) asks for N slots (-pe smp N) bound
+to N/2 cores (-binding linear:N/2), so it has N CPUs, with h_vmem (a
+per-slot consumable) at clustmem / N and mem_free (a host free-memory
+check) at clustmem; a 1-CPU job takes 1 slot, unbound (no -pe, no -binding).
+clustmem and clustcpu may differ from job to job (a
+retry at a higher memory limit; a job of fewer CPUs). ssh never reads the
+caller's stdin.
 
 Job states from query_jobs are normalized to 'queued', 'running' or
 'other:<raw state>'.
@@ -19,11 +22,17 @@ Job states from query_jobs are normalized to 'queued', 'running' or
 job_usage reads each job's memory, CPU and disk I/O from the scheduler's
 accounting (sacct on slurm, qacct on SGE), one ssh per cluster, and whether
 the scheduler ended it for its memory (oom: slurm state OUT_OF_MEMORY, SGE
-exit_status 137).
+exit_status 137 with maxvmem at least 90% of h_vmem times the slots).
+
+list_nodes lists a cluster's compute nodes that are up; a job is pinned to
+one (pins) with sbatch --nodelist or qsub -q all.q@<host>.local (on SGE,
+-l h= keeps a -pe job queued).
 
 Created:  10/29/2026 by Don Hagler
 Prev mod: 11/04/2026 by Don Hagler
-Last mod: 11/18/2026 by Don Hagler
+Prev mod: 11/18/2026 by Don Hagler
+Prev mod: 11/26/2026 by Don Hagler
+Last mod: 11/30/2026 by Don Hagler
 """
 
 import argparse
@@ -63,6 +72,8 @@ SACCT_FIELDS = ['JobID', 'JobIDRaw', 'State', 'Elapsed', 'NodeList',
 SIZE_UNITS = {'': 1.0, 'B': 1.0, 'K': 1024.0, 'M': 1024.0 ** 2,
               'G': 1024.0 ** 3, 'T': 1024.0 ** 4, 'P': 1024.0 ** 5}
 GB = 1024.0 ** 3
+# an SGE exit_status 137 counts as out of memory at this fraction of the limit
+OOM_FRACTION = 0.9
 # SGE memory units: upper case multiples of 1024, lower case of 1000
 SGE_MEM_UNITS = ['', 'K', 'M', 'G', 'T']
 
@@ -189,16 +200,29 @@ def scale_mem(clustmem, factor):
     return '{0}{1}'.format(int(math.ceil(val)), m.group(2))
 
 
-def submit_lines(scheduler, batchdir, job_names, clustmem, clustcpu=1,
-                 cstr='qcshjob', batchname=None):
-    """The remote script lines that submit the jobs, as qjobs does; on SGE,
-    with clustcpu > 1, -pe smp and -binding linear for clustcpu slots and
-    h_vmem per slot (clustmem / clustcpu). clustmem: one value for all jobs,
-    or {job_name: value}. Raises ValueError."""
+def sge_binding(clustcpu):
+    """The SGE options for a job of clustcpu slots: ' -pe smp N -binding
+    linear:N/2' for N > 1 (N/2 whole cores, N hardware threads), '' for 1
+    (1 slot, unbound). Raises ValueError for an odd N > 1, which whole cores
+    cannot match."""
     clustcpu = int(clustcpu or 1)
-    pe = ''
-    if scheduler == 'sge' and clustcpu > 1:
-        pe = ' -pe smp {0} -binding linear:{0}'.format(clustcpu)
+    if clustcpu < 1:
+        raise ValueError('invalid clustcpu: {0}'.format(clustcpu))
+    if clustcpu == 1:
+        return ''
+    if clustcpu % 2:
+        raise ValueError('SGE clustcpu {0}: odd, and -binding binds whole cores '
+                         '(2 slots each); use an even number'.format(clustcpu))
+    return ' -pe smp {0} -binding linear:{1}'.format(clustcpu, clustcpu // 2)
+
+
+def submit_lines(scheduler, batchdir, job_names, clustmem, clustcpu=1,
+                 cstr='qcshjob', batchname=None, pins=None):
+    """The remote script lines that submit the jobs, as qjobs does; on SGE,
+    -pe smp and -binding for the job's slots (sge_binding) and h_vmem per
+    slot (clustmem / clustcpu). clustmem and clustcpu: one value for all
+    jobs, or {job_name: value}; pins, {job_name: host} (the short host name)
+    for jobs pinned to a node. Raises ValueError."""
     if not batchname:
         batchname = os.path.basename(os.path.normpath(batchdir))
     lines = ['cd {0}'.format(shlex.quote(batchdir)), 'mkdir -p pbsout']
@@ -208,13 +232,23 @@ def submit_lines(scheduler, batchdir, job_names, clustmem, clustcpu=1,
         err = 'pbsout/{0}.err'.format(job)
         wrap = 'echo "{0} {1} {2}"'.format(cstr, batchdir, job)
         mem = clustmem.get(job) if isinstance(clustmem, dict) else clustmem
+        ncpu = int((clustcpu.get(job) if isinstance(clustcpu, dict)
+                    else clustcpu) or 1)
+        host = (pins or {}).get(job)
+        if host and not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', host):
+            raise ValueError('invalid host name: {0}'.format(host))
         if scheduler == 'slurm':
             sub = ('{0} | xargs -I {{}} sbatch --wrap="{{}}" --mem={1} '
                    '--job-name={2} --output={3} --error={4} --nodes=1 '
                    '--ntasks-per-node=1 --cpus-per-task={5}').format(
-                       wrap, mem, name, out, err, clustcpu)
+                       wrap, mem, name, out, err, ncpu)
+            if host:
+                sub += ' --nodelist={0}'.format(host)
         elif scheduler == 'sge':
-            vmem = sge_mem_per_slot(mem, clustcpu) if pe else mem
+            pe = sge_binding(ncpu)
+            vmem = sge_mem_per_slot(mem, ncpu) if ncpu > 1 else mem
+            if host:
+                pe += ' -q all.q@{0}.local'.format(host)
             sub = ('{0} | qsub -V -hard -l mem_free={1},h_vmem={2}{3} -cwd '
                    '-N {4} -o {5} -e {6}').format(wrap, mem, vmem, pe,
                                                   name, out, err)
@@ -248,15 +282,15 @@ def parse_submit_output(out):
 
 
 def submit_jobs(cluster, scheduler, batchdir, job_names, clustmem, clustcpu=1,
-                cstr='qcshjob', batchname=None, dry_run=False):
-    """Submit batchdir/<job>.csh for each job in one ssh call (clustmem: one
-    value, or {job_name: value}); return {job_name: jobid} for the jobs whose
-    submit reported an id.
+                cstr='qcshjob', batchname=None, dry_run=False, pins=None):
+    """Submit batchdir/<job>.csh for each job in one ssh call (clustmem and
+    clustcpu: one value, or {job_name: value}; pins: {job_name: host});
+    return {job_name: jobid} for the jobs whose submit reported an id.
     With dry_run, print the remote command and return {}."""
     if not job_names:
         return {}
     lines = submit_lines(scheduler, batchdir, job_names, clustmem, clustcpu,
-                         cstr, batchname)
+                         cstr, batchname, pins=pins)
     if dry_run:
         print('ssh {0} bash -c, with the lines:'.format(cluster))
         for line in lines:
@@ -299,6 +333,39 @@ def cancel_jobs(cluster, scheduler, jobids, dry_run=False):
             cluster, err.strip()), file=sys.stderr)
         return False
     return True
+
+
+def list_nodes(cluster, scheduler):
+    """The short host names of the cluster's compute nodes that are up
+    (slurm: sinfo, not down, drained, failing or not responding; SGE: qhost,
+    a load reported), or None when the head node does not answer."""
+    if scheduler == 'slurm':
+        cmd = "sinfo -h -N -o '%N %T'"
+    elif scheduler == 'sge':
+        cmd = 'qhost'
+    else:
+        raise ValueError('unknown scheduler: {0}'.format(scheduler))
+    rc, out, _ = run_ssh(cluster, cmd)
+    if rc != 0:
+        return None
+    nodes = []
+    for line in out.splitlines():
+        parts = line.split()
+        if scheduler == 'slurm':
+            if len(parts) != 2:
+                continue
+            state = parts[1].lower()
+            if state.endswith('*') or re.search(r'down|drain|fail|maint|unk', state):
+                continue
+        else:
+            # HOSTNAME ARCH NCPU ... LOAD ...; global and the header skipped
+            if len(parts) < 7 or parts[0] in ('HOSTNAME', 'global') or \
+                    parts[0].startswith('-') or parts[6] == '-':
+                continue
+        host = parts[0].split('.')[0]
+        if host not in nodes:
+            nodes.append(host)
+    return nodes
 
 
 def cluster_from_host(host):
@@ -404,6 +471,20 @@ def _parse_qacct(text):
     return rec
 
 
+def _sge_vmem_limit(rec):
+    """The job's address-space limit in GB from a qacct record: h_vmem in
+    its category times its slots; None if absent."""
+    m = re.search(r'h_vmem=([0-9.]+[KMGTP]?)', rec.get('category', ''))
+    if not m:
+        return None
+    h_vmem = _gb(m.group(1))
+    try:
+        slots = int(rec.get('slots', '1'))
+    except ValueError:
+        slots = 1
+    return None if h_vmem is None else h_vmem * slots
+
+
 def _sge_usage(cluster, jobids):
     """job_usage for SGE: qacct -j per job in one ssh; memory is maxvmem,
     write is ru_oublock (512-byte blocks), no read."""
@@ -435,10 +516,16 @@ def _sge_usage(cluster, jobids):
             write_gb = int(rec.get('ru_oublock', '')) * 512 / GB
         except ValueError:
             write_gb = None
-        # 137: killed (SIGKILL), as when the job passes its h_vmem
+        # 137: killed (SIGKILL); for its memory only when maxvmem reached
+        # 90% of its limit (qdel and a hung node also give 137)
         exit_status = rec.get('exit_status')
-        oom = 'SGE exit_status 137' if (exit_status or '').split(' ')[0] == '137' \
-            else None
+        oom = None
+        if (exit_status or '').split(' ')[0] == '137':
+            limit_gb = _sge_vmem_limit(rec)
+            mem_gb = _gb(rec.get('maxvmem'))
+            if limit_gb is None or (mem_gb is not None and
+                                    mem_gb >= OOM_FRACTION * limit_gb):
+                oom = 'SGE exit_status 137'
         usage[jobid] = _usage_record(
             _seconds(rec.get('ru_wallclock')), _seconds(rec.get('cpu')),
             _gb(rec.get('maxvmem')), 'vmem', None, write_gb,
@@ -454,7 +541,8 @@ def job_usage(cluster, scheduler, jobids):
     mem_gb with mem_type ('rss', slurm MaxRSS; 'vmem', SGE maxvmem), read_gb
     (slurm only), write_gb, node, state (slurm) or exit_status and failed
     (SGE), and oom (why the scheduler ended the job for its memory: 'slurm
-    OUT_OF_MEMORY' or 'SGE exit_status 137', else None); a value accounting
+    OUT_OF_MEMORY' or 'SGE exit_status 137' with maxvmem at least 90% of
+    h_vmem times the slots, else None); a value accounting
     does not give is None."""
     jobids = sorted(set(str(j) for j in jobids if str(j).strip()))
     if not jobids:
@@ -497,8 +585,9 @@ def parse_args():
     parser.add_argument('--clustmem', default='20G',
                         help='Memory per job (default: 20G)')
     parser.add_argument('--clustcpu', type=int, default=1,
-                        help='CPUs per job (SGE: slots, with -pe smp and '
-                             '-binding when > 1) (default: 1)')
+                        help='CPUs per job (SGE: slots, -pe smp N -binding '
+                             'linear:N/2 for N > 1, even; 1 slot unbound '
+                             'for 1) (default: 1)')
     parser.add_argument('--cstr', default='qcshjob',
                         help='Job wrapper command (default: qcshjob)')
     parser.add_argument('--batchname', default=None,

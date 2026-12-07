@@ -26,7 +26,17 @@ Prev mod: 11/09/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
 Prev mod: 11/13/2026 by Don Hagler
-Last mod: 11/14/2026 by Don Hagler
+Prev mod: 11/14/2026 by Don Hagler
+Prev mod: 11/26/2026 by Don Hagler
+Prev mod: 11/28/2026 by Don Hagler
+Prev mod: 11/30/2026 by Don Hagler
+Last mod: 12/01/2026 by Don Hagler
+
+With local_tmp_flag 1 (opts; --local_tmp_flag), the job script of a script
+with tmp_arg runs its command through bash/cmig_local_tmp.bash (copied into
+the batchdir), which puts the modules' temporary directories in a per-job
+folder on node-local disk where there is room, passing it as the script's
+tmp_arg option, and removes it at the end.
 """
 
 import argparse
@@ -35,6 +45,7 @@ import glob
 import os
 import re
 import shlex
+import shutil
 import sys
 
 import cmig_get_bids_data
@@ -60,6 +71,9 @@ DEFAULT_FS_VERSION = 820
 # tasks whose E-Prime runs the eprime-scan check covers
 DELAY_TASKS = ('mid', 'sst', 'nback')
 IMAGE_ONLY_MSG = '{0} needs the dwi tools, in the image only: give --image (opts image)'
+# the wrapper of a job with local_tmp_flag 1, beside this script in the
+#   repository (python/ and bash/), else in $CMIG_PIPELINE_DIR/bash
+LOCAL_TMP_SCRIPT = 'cmig_local_tmp.bash'
 # image jobs: the license's path in the container, the job options that are
 #   host settings, and the run.py root option of each dir key
 IMAGE_FS_LICENSE = '/opt/fs_license.txt'
@@ -119,6 +133,31 @@ IMAGE_ROOTS = {'rawqc_rootdir': 'rawqc_rootdir', 'proc_rootdir': 'proc_rootdir',
 #                         ('pipeline': those cmig_pipeline_bids runs for the
 #                         session); each is stale where an input step ran
 #                         after it started, and the job deletes its outputs
+#   pipeline_steps      : optional, with stale_steps 'pipeline': only these of
+#                         the pipeline's steps are the job's (compared, deleted
+#                         and rerun); the others are its inputs only
+#   analyze_dwi_fsurf   : if 1, analyze_dwi's status is expected only where the
+#                         recon succeeded (fsurf status errcode 0), as the
+#                         pipeline runs it
+#   delete_steps_only   : if 1, errflag 2 deletes the outputs of the job's steps
+#                         (the step table's deletions), not the session
+#                         directories, and errflag 1 never falls back to a
+#                         module's directory. A pipeline run with dwi_flag 0
+#                         or func_flag 0 deletes the same way on errflag 2
+#                         (with its behavioral step's files), since another
+#                         job writes the steps it leaves out
+#   run_name          : optional, the script the job runs (default: the
+#                         entry's name), for a job definition that runs another
+#                         script with fixed_args
+#   fixed_args          : optional {extra_args key: value}, set in the job's
+#                         options whatever the run's opts give
+#   input_steps         : optional [(STALE_STEPS name, 'ok' or 'ended')]: the
+#                         steps of another job the job reads, which must have
+#                         a status (errcode 0 for 'ok') and none older than an
+#                         input step among them (inputs_ready)
+#   tmp_arg             : optional, the script's option naming the folder for
+#                         its modules' temporary directories: with opts
+#                         local_tmp_flag 1, the job's node-local folder
 
 SCRIPT_CONFIG = {
     'cmig_proc_bids_anat': {
@@ -143,6 +182,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'proc_rootdir',
         'extra_args': ['gradunwarp_flag', 'cleanup_flag', 'std_orient', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['proc_func'],
     },
     # the dwi tools are in the image only
@@ -159,6 +199,7 @@ SCRIPT_CONFIG = {
         'image_arg_names': {'dwi_n_cpus': 'n_cpus'},
         'mrt_flag': 0,
         'image_only': 1,
+        'tmp_arg': 'proc_dir',
         'stale_steps': ['proc_dwi'],
     },
     'cmig_fsurf_bids': {
@@ -195,6 +236,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'analysis_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['analyze_dwi'],
     },
     'cmig_analyze_bids_func': {
@@ -211,6 +253,7 @@ SCRIPT_CONFIG = {
                        'baseline_flag', 'skipTRs', 'despike_flag',
                        'ignore_delay_flag', 'exclude_noncompliant_flag', 'pydir'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['analyze_func'],
     },
     'cmig_pipeline_bids': {
@@ -241,10 +284,40 @@ SCRIPT_CONFIG = {
         'events_status': ('analysis_rootdir',
                           '{pid}/{sid}/{mod}/{pid}_{sid}_task-{task}_desc-behav_status.tsv'),
         'dir_args': ['raw_rootdir', 'proc_rootdir', 'fsurf_rootdir', 'analysis_rootdir', 'postqc_rootdir'],
-        'extra_args': ['gradunwarp_flag', 'cleanup_flag', 'std_orient', 'func_flag', 'dwi_flag', 'dwi_n_cpus', 'analyze_anat_flag', 'task', 'compiled_flag', 'reproducible_flag',
+        'extra_args': ['gradunwarp_flag', 'cleanup_flag', 'std_orient', 'func_flag', 'dwi_flag', 'dwi_t2w_flag', 'dwi_n_cpus', 'analyze_anat_flag',
+                       'fsurf_flag', 'postqc_anat_flag', 'postqc_fsurf_flag', 'task', 'compiled_flag', 'reproducible_flag',
                        'ignore_delay_tasks', 'exclude_noncompliant_flag', 'FS_version', 'pydir'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': 'pipeline',
+    },
+    # the dwi steps of cmig_pipeline_bids, as a job of their own after the
+    #   rest of the pipeline (the rounds' main job, dwi_flag 0) is done: proc
+    #   anat and the recon are its inputs, compared by time and never deleted
+    #   or rerun by it (the pipeline skips them when done)
+    'cmig_pipeline_bids_dwi': {
+        'run_name': 'cmig_pipeline_bids',
+        'fixed_args': {'dwi_flag': 1, 'func_flag': 0, 'analyze_anat_flag': 0},
+        'scan_dir_arg': 'raw_rootdir',
+        'required_subdirs': ['anat', 'dwi'],
+        'status_files': [],
+        'dwi_status_files': [
+            ('proc_rootdir', '{pid}/{sid}/dwi/{pid}_{sid}_desc-proc_status.tsv'),
+            ('analysis_rootdir', '{pid}/{sid}/dwi/{pid}_{sid}_desc-analyze_status.tsv'),
+            ('postqc_rootdir', '{pid}/{sid}/dwi/{pid}_{sid}_desc-postqc_status.tsv'),
+            ('postqc_rootdir', '{pid}/{sid}/fmap/{pid}_{sid}_acq-dwi_desc-postqc_status.tsv'),
+        ],
+        'analyze_dwi_fsurf': 1,
+        'dir_args': ['raw_rootdir', 'proc_rootdir', 'fsurf_rootdir', 'analysis_rootdir', 'postqc_rootdir'],
+        'extra_args': ['gradunwarp_flag', 'cleanup_flag', 'std_orient', 'func_flag', 'dwi_flag', 'dwi_t2w_flag', 'dwi_n_cpus', 'analyze_anat_flag',
+                       'fsurf_flag', 'postqc_anat_flag', 'postqc_fsurf_flag', 'task', 'compiled_flag', 'reproducible_flag',
+                       'ignore_delay_tasks', 'exclude_noncompliant_flag', 'FS_version', 'pydir'],
+        'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
+        'stale_steps': 'pipeline',
+        'pipeline_steps': ['proc_dwi', 'analyze_dwi', 'postqc_dwi', 'postqc_fmap_dwi'],
+        'delete_steps_only': 1,
+        'input_steps': [('proc_anat', 'ok'), ('fsurf', 'ended')],
     },
     'cmig_postqc_bids_fmap': {
         'scan_dir_arg': 'proc_rootdir',
@@ -256,6 +329,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'postqc_rootdir',
         'extra_args': ['acq_types', 'cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['postqc_fmap_func', 'postqc_fmap_dwi'],
     },
     'cmig_postqc_bids_anat': {
@@ -280,6 +354,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'postqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['postqc_dwi'],
     },
     'cmig_postqc_bids_func': {
@@ -292,6 +367,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'postqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         'stale_steps': ['postqc_func'],
     },
     'cmig_postqc_bids_fsurf': {
@@ -466,6 +542,9 @@ _STEP_TABLE = [
 STALE_STEPS = dict((name, {'status': status, 'inputs': inputs, 'delete': delete})
                    for name, status, inputs, delete in _STEP_TABLE)
 STEP_ORDER = [row[0] for row in _STEP_TABLE]
+# cmig_pipeline_bids's options that skip a step (0: skipped)
+PIPELINE_SKIP_FLAGS = {'fsurf_flag': 'fsurf', 'analyze_anat_flag': 'analyze_anat',
+                       'postqc_anat_flag': 'postqc_anat', 'postqc_fsurf_flag': 'postqc_fsurf'}
 # the analysis func/ files of the behavioral step, kept when only one task's
 #   analysis is deleted, since analyze_func reads its run selection
 BEHAV_SUFFIXES = ('_behavioral.tsv', '_desc-select_runs.tsv', '_desc-behav_status.tsv')
@@ -534,6 +613,73 @@ def _module_subdir(pid, sid, subpath_template):
     return _session_subdir(pid, sid, subpath_template)
 
 
+def run_name(script_name):
+    """The script a job definition runs: its run_name, else its own name."""
+    return SCRIPT_CONFIG[script_name].get('run_name') or script_name
+
+
+def _config_opts(config, opts):
+    """The job options with the config's fixed_args set."""
+    if not config.get('fixed_args'):
+        return opts
+    return dict(opts or {}, **config['fixed_args'])
+
+
+def _fsurf_ok(pid, sid, dirs):
+    """True where the session's recon status has errcode 0."""
+    return step_ok('fsurf', pid, sid, dirs)
+
+
+def step_ok(name, pid, sid, dirs):
+    """True where a STALE_STEPS step's status has errcode 0."""
+    fstatus = _step_path(name, pid, sid, dirs)
+    status = cmig_write_status.read_status(fstatus) if fstatus else None
+    return bool(status) and (status.get('errcode') or '').strip() == '0'
+
+
+def step_current(name, pid, sid, dirs, opts=None):
+    """True where a STALE_STEPS step has errcode 0 and is not stale as
+    _find_stale_steps judges it on its own (no input step with errcode 0
+    ran after it started; for a proc step, its scans unchanged); stale_flag
+    0 in opts skips the stale tests, as make_session_job does."""
+    if not step_ok(name, pid, sid, dirs):
+        return False
+    if (opts or {}).get('stale_flag', 1) == 0:
+        return True
+    fstatus = _step_path(name, pid, sid, dirs)
+    paths = [p for p in (_step_path(i, pid, sid, dirs)
+                         for i in STALE_STEPS[name]['inputs']) if p]
+    if paths and cmig_write_status.inputs_newer(fstatus, paths, ok_only=True):
+        return False
+    if name in ('proc_anat', 'proc_func', 'proc_dwi') and \
+            _selection_changed(name, pid, sid, dirs):
+        return False
+    return True
+
+
+def inputs_ready(script_name, pid, sid, dirs):
+    """(ready, why) for a job definition's input_steps: each has a status
+    ('ok': errcode 0), and none started before an input step among them
+    ran; why names the first that is not, '' where ready (or there are no
+    input_steps)."""
+    steps = SCRIPT_CONFIG[script_name].get('input_steps') or []
+    names = [n for n, _ in steps]
+    for name, need in steps:
+        fstatus = _step_path(name, pid, sid, dirs)
+        status = cmig_write_status.read_status(fstatus) if fstatus else None
+        if status is None:
+            return False, f'{name} not run'
+        if need == 'ok' and (status.get('errcode') or '').strip() != '0':
+            return False, f'{name} failed'
+    for name, _ in steps:
+        inputs = [i for i in STALE_STEPS[name]['inputs'] if i in names]
+        paths = [p for p in (_step_path(i, pid, sid, dirs) for i in inputs) if p]
+        if paths and cmig_write_status.inputs_newer(
+                _step_path(name, pid, sid, dirs), paths, ok_only=True):
+            return False, f'{name} older than its input'
+    return True, ''
+
+
 def _func_included(config, tasks, opts):
     """True where a config's func_status_files apply: the session has task
     fMRI data (tasks) and func_flag is not 0."""
@@ -544,13 +690,50 @@ def _func_included(config, tasks, opts):
 
 def _dwi_included(config, opts, pid=None, sid=None, dirs=None):
     """True where a config's dwi_status_files apply: the session has dwi data
-    in rawdata and dwi_flag is not 0."""
+    in rawdata, dwi_flag is not 0, and it has the anat cmig_pipeline_bids
+    runs the dwi steps with (_dwi_anat_ok)."""
     if not config.get('dwi_status_files'):
         return False
     if (opts or {}).get('dwi_flag', 1) == 0:
         return False
-    return bool(dirs and dirs.get('raw_rootdir') and
-                cmig_pipeline_bids.has_dwi(pid, sid, dirs['raw_rootdir']))
+    if not (dirs and dirs.get('raw_rootdir') and
+            cmig_pipeline_bids.has_dwi(pid, sid, dirs['raw_rootdir'])):
+        return False
+    return _dwi_anat_ok(pid, sid, dirs, opts)
+
+
+def _dwi_anat_ok(pid, sid, dirs, opts):
+    """True where the session has a processed T1w (dwi_t2w_flag 1: or T2w)
+    from a proc anat with errcode 0, as cmig_pipeline_bids requires for the
+    dwi steps. Before proc anat has a status (mkjobs runs before it), a
+    usable rawdata T1w (or T2w) stands in."""
+    t2w_flag = 1 if (opts or {}).get('dwi_t2w_flag') == 1 else 0
+    fstatus = _step_path('proc_anat', pid, sid, dirs)
+    if fstatus and os.path.isfile(fstatus):
+        return step_ok('proc_anat', pid, sid, dirs) and bool(
+            cmig_pipeline_bids.dwi_anat(pid, sid, dirs['proc_rootdir'], t2w_flag))
+    for suffix in ('_T1w', '_T2w') if t2w_flag else ('_T1w',):
+        fnames, _ = cmig_get_bids_data.get_bids_data(
+            pid, sid, dirs['raw_rootdir'], modality='anat', series_type=suffix)
+        if fnames:
+            return True
+    return False
+
+
+def _skipped_steps(config, opts):
+    """The steps cmig_pipeline_bids skips by PIPELINE_SKIP_FLAGS (set()
+    for a script without stale_steps 'pipeline')."""
+    if config.get('stale_steps') != 'pipeline':
+        return set()
+    opts = opts or {}
+    return set(step for key, step in PIPELINE_SKIP_FLAGS.items()
+               if opts.get(key, 1) == 0)
+
+
+def _step_status_entry(name):
+    """A step's (dir_key, subpath) as in a config's status files."""
+    dir_key, tmpl = STALE_STEPS[name]['status']
+    return dir_key, tmpl.replace('{p}', '{pid}/{sid}').replace('{s}', '{pid}_{sid}')
 
 
 def _status_files(config, tasks, opts, pid=None, sid=None, dirs=None):
@@ -564,7 +747,8 @@ def _status_files(config, tasks, opts, pid=None, sid=None, dirs=None):
         dir_key, subpath_tmpl, mods = config['modality_status']
         files += [(dir_key, subpath_tmpl.replace('{mod}', mod)) for mod in mods
                   if os.path.isdir(os.path.join(dirs['raw_rootdir'], pid, sid, mod))]
-    files += list(config['status_files'])
+    skipped = set(_step_status_entry(n) for n in _skipped_steps(config, opts))
+    files += [f for f in config['status_files'] if tuple(f) not in skipped]
     have_dirs = bool(dirs and dirs.get('proc_rootdir') and dirs.get('raw_rootdir'))
     groups = []
     if _func_included(config, tasks, opts):
@@ -575,6 +759,10 @@ def _status_files(config, tasks, opts, pid=None, sid=None, dirs=None):
         if have_dirs and cmig_pipeline_bids.skip_postqc_fmap(
                 pid, sid, dirs['proc_rootdir'], dirs['raw_rootdir'], acq_type=acq):
             group = [f for f in group if '/fmap/' not in f[1]]
+        # the pipeline skips analyze_dwi without a complete recon
+        if acq == 'dwi' and config.get('analyze_dwi_fsurf') and \
+                not _fsurf_ok(pid, sid, dirs or {}):
+            group = [f for f in group if '_desc-analyze_' not in f[1]]
         files += group
     return files
 
@@ -727,13 +915,17 @@ def _run_steps(pid, sid, dirs, config, opts, tasks):
     if not steps:
         return []
     if steps == 'pipeline':
-        names = ['proc_anat', 'fsurf', 'postqc_anat', 'postqc_fsurf']
-        if opts.get('analyze_anat_flag', 1) != 0:
-            names.append('analyze_anat')
+        names = ['proc_anat', 'fsurf', 'postqc_anat', 'postqc_fsurf', 'analyze_anat']
         if _func_included(config, tasks, opts):
             names += ['proc_func', 'analyze_func', 'postqc_func', 'postqc_fmap_func']
         if _dwi_included(config, opts, pid, sid, dirs):
-            names += ['proc_dwi', 'analyze_dwi', 'postqc_dwi', 'postqc_fmap_dwi']
+            names += ['proc_dwi', 'postqc_dwi', 'postqc_fmap_dwi']
+            if not config.get('analyze_dwi_fsurf') or _fsurf_ok(pid, sid, dirs):
+                names.append('analyze_dwi')
+        skipped = _skipped_steps(config, opts)
+        names = [n for n in names if n not in skipped]
+        if config.get('pipeline_steps'):
+            names = [n for n in names if n in config['pipeline_steps']]
     else:
         names = list(steps)
         acq_types = opts.get('acq_types')
@@ -1043,15 +1235,17 @@ def _find_stale_steps(pid, sid, dirs, config, opts, tasks):
     return found
 
 
-def _failed_step_deletions(pid, sid, dirs, config, opts, tasks):
+def _failed_step_deletions(pid, sid, dirs, config, opts, tasks, gone=None):
     """errflag 1's deletion lines from the step table: each step the job runs
     whose status has an errcode other than 0, and each step the job runs
     downstream of one (with outputs), so one job reruns them all; None where
-    none of the job's steps failed."""
+    none of the job's steps failed. gone, a set, gets the names of the steps
+    whose outputs the lines delete."""
     run = _run_steps(pid, sid, dirs, config, opts, tasks)
     run_names = set(n for n, _ in run)
     failed = False
-    gone = set()
+    if gone is None:
+        gone = set()
     cmds = []
     for name, task in run:
         fstatus = _step_path(name, pid, sid, dirs, task)
@@ -1069,6 +1263,68 @@ def _failed_step_deletions(pid, sid, dirs, config, opts, tasks):
                 if cmd not in cmds:
                     cmds.append(cmd)
     return cmds if failed else None
+
+
+def _steps_only(config, opts):
+    """True where errflag 2 deletes the outputs of the job's steps rather than
+    the session directories: delete_steps_only, or a pipeline whose dwi or
+    func steps are off (dwi_flag 0, func_flag 0), as another job writes their
+    outputs into the same session directories (the rounds' main job)."""
+    if config.get('delete_steps_only'):
+        return True
+    if config.get('stale_steps') != 'pipeline':
+        return False
+    opts = opts or {}
+    return bool((config.get('dwi_status_files') and opts.get('dwi_flag', 1) == 0) or
+                (config.get('func_status_files') and opts.get('func_flag', 1) == 0))
+
+
+def _steps_only_deletions(pid, sid, dirs, config, opts, failed_entry, gone):
+    """errflag 2's deletion lines where _steps_only: each step the job runs
+    (the step table's deletions), the behavioral step's files where the job
+    runs it, and the failing module's directory where the failing status is
+    none of those. gone, a set, gets the step names."""
+    tasks = _session_tasks(pid, sid, dirs, opts)
+    cmds = []
+    tmpls = set()
+    for name, tsk in _run_steps(pid, sid, dirs, config, opts, tasks):
+        gone.add(name)
+        dir_key, tmpl = STALE_STEPS[name]['status']
+        tmpls.add((dir_key, tmpl.replace('{p}', '{pid}/{sid}').replace(
+            '{s}', '{pid}_{sid}')))
+        for cmd in _step_deletions(name, tsk, pid, sid, dirs, config, opts):
+            if cmd not in cmds:
+                cmds.append(cmd)
+    # the behavioral step (outside the step table): its beh/ directory, and
+    #   its files in func/ where analyze_func's deletion leaves them
+    events_on = (not config.get('func_status_files') or
+                 (opts or {}).get('func_flag', 1) != 0)
+    if config.get('events_status') and events_on and dirs.get('raw_rootdir') and \
+            dirs.get(config['events_status'][0]):
+        root = dirs[config['events_status'][0]]
+        task = (opts or {}).get('task') if not config['status_files'] else None
+        etasks = task if isinstance(task, list) else ([task] if task else None)
+        found = _events_tasks(pid, sid, dirs['raw_rootdir'], etasks)
+        for mod in sorted(set(m for t in found for m in found[t])):
+            whole = _deletion_cmd(root, f'{pid}/{sid}/{mod}', None)
+            if whole in cmds:
+                continue
+            if mod == 'func':
+                for suffix in BEHAV_SUFFIXES:
+                    cmds.append(_deletion_cmd(root, f'{pid}/{sid}/func',
+                                              f'{pid}_{sid}_task-*{suffix}'))
+            else:
+                cmds.append(whole)
+    # a failing status outside the step table: its module's directory (the
+    #   behavioral step's: its own directory)
+    if failed_entry and not isinstance(failed_entry, dict):
+        dir_key, subpath_tmpl, delete_subdir = failed_entry
+        if (dir_key, subpath_tmpl) not in tmpls and dirs.get(dir_key):
+            cmd = _deletion_cmd(dirs[dir_key], delete_subdir or
+                                _module_subdir(pid, sid, subpath_tmpl), None)
+            if cmd not in cmds:
+                cmds.append(cmd)
+    return cmds
 
 
 def _stale_detail(found):
@@ -1248,6 +1504,63 @@ def _check_session_status(pid, sid, dirs, config, opts=None, delay_flags=None):
 # Job script writer
 # ---------------------------------------------------------------------------
 
+# an option value the job script takes from the CPUs the job may use
+#   (nproc, in the job's shell: the slurm allocation, the SGE binding, or
+#   for an unbound 1-slot SGE job every CPU of the host)
+NPROC_VALUE = 'nproc'
+NPROC_OPTS = ('dwi_n_cpus',)
+
+
+def _arg_value(key, val):
+    """An option's value as written into a job script: a list space
+    separated; NPROC_VALUE as the csh variable set by _write_nproc."""
+    if isinstance(val, list):
+        return ' '.join(str(v) for v in val)
+    if key in NPROC_OPTS and val == NPROC_VALUE:
+        return '$' + key
+    return val
+
+
+def _write_nproc(f, config, opts):
+    """The csh lines setting the options whose value is NPROC_VALUE from
+    nproc, echoed into the job's log."""
+    keys = [k for k in config['extra_args']
+            if k in NPROC_OPTS and opts.get(k) == NPROC_VALUE]
+    for key in keys:
+        f.write(f'set {key} = `nproc`\n')
+        f.write(f'echo "{key} = ${key} (nproc)"\n')
+    if keys:
+        f.write('\n')
+
+
+def copy_local_tmp_script(dirname):
+    """Copy the local tmp wrapper into dirname (once); return its path.
+    Raises ValueError when the wrapper is not found."""
+    dst = os.path.join(os.path.abspath(dirname), LOCAL_TMP_SCRIPT)
+    if not os.path.isfile(dst):
+        here = os.path.dirname(os.path.abspath(__file__))
+        srcs = [os.path.join(os.path.dirname(here), 'bash', LOCAL_TMP_SCRIPT)]
+        if os.environ.get('CMIG_PIPELINE_DIR'):
+            srcs.append(os.path.join(os.environ['CMIG_PIPELINE_DIR'], 'bash',
+                                     LOCAL_TMP_SCRIPT))
+        src = next((p for p in srcs if os.path.isfile(p)), None)
+        if src is None:
+            raise ValueError('local_tmp_flag 1: {0} not found in {1}'.format(
+                LOCAL_TMP_SCRIPT, ' or '.join(os.path.dirname(p) for p in srcs)))
+        shutil.copy2(src, dst)
+    return dst
+
+
+def _local_tmp_line(fpath, config, opts):
+    """The job script's line that runs its command through the local tmp
+    wrapper (copied into the job's directory), or '' where local_tmp_flag is
+    not 1 or the script takes no tmp_arg. Raises ValueError."""
+    if not opts.get('local_tmp_flag') or not config.get('tmp_arg'):
+        return ''
+    dst = copy_local_tmp_script(os.path.dirname(os.path.abspath(fpath)))
+    return 'bash {0} --tmp_arg {1} -- \\\n'.format(dst, config['tmp_arg'])
+
+
 def _write_deletions(f, delete_dirs):
     if delete_dirs:
         # a directory, or a csh line of its own (stale steps)
@@ -1292,7 +1605,7 @@ def _write_image_job_script(fpath, script_name, pid, sid, dirs, config, opts,
     # output_dir holds no root of its own here: every root is given
     output_dir = os.path.commonpath(outputs) if outputs else bids_dir
     arg_lines = [f'  {bids_dir} {output_dir} participant',
-                 f'  --module {script_name}',
+                 f'  --module {config.get("run_name") or script_name}',
                  f'  --participant_label {pid} --session_label {sid}']
     for key in keys:
         arg_lines.append(f'  --{IMAGE_ROOTS[key]} {roots[key]}')
@@ -1301,7 +1614,7 @@ def _write_image_job_script(fpath, script_name, pid, sid, dirs, config, opts,
         val = opts[key]
         if val is None or key in IMAGE_HOST_OPTS:
             continue
-        arg_lines.append(f'  --{names.get(key, key)} {" ".join(str(v) for v in val) if isinstance(val, list) else val}')
+        arg_lines.append(f'  --{names.get(key, key)} {_arg_value(key, val)}')
     if opts.get('dataset_name'):
         arg_lines.append(f'  --dataset_name {shlex.quote(opts["dataset_name"])}')
     binds = _image_binds([bids_dir] + [roots[k] for k in keys if os.path.isdir(roots[k])],
@@ -1313,6 +1626,7 @@ def _write_image_job_script(fpath, script_name, pid, sid, dirs, config, opts,
     with open(fpath, 'w') as f:
         f.write('#!/bin/csh\n\n')
         _write_deletions(f, delete_dirs)
+        _write_nproc(f, config, opts)
         # --cleanenv keeps the host's environment out; the settings of
         #   reproducible_flag 1 are passed in, for the python steps too
         env = {}
@@ -1325,6 +1639,7 @@ def _write_image_job_script(fpath, script_name, pid, sid, dirs, config, opts,
             f.write(f'setenv SINGULARITYENV_{key} {val}\n')
         if env:
             f.write('\n')
+        f.write(_local_tmp_line(fpath, config, opts))
         f.write(f'singularity exec --cleanenv --no-home {bind_args} \\\n')
         f.write(f'  {opts["image"]} /run.py \\\n')
         for line in arg_lines[:-1]:
@@ -1340,10 +1655,11 @@ def _write_job_script(fpath, script_name, pid, sid, dirs, config, opts, delete_d
     if config.get('image_only'):
         raise ValueError(IMAGE_ONLY_MSG.format(script_name))
     # a MATLAB module runs through the generic wrapper, given its name
-    if script_name in cmig_run_bids_module.list_names():
-        script_ref = os.path.join('$pydir', f'cmig_run_bids_module.py {script_name}')
+    name = config.get('run_name') or script_name
+    if name in cmig_run_bids_module.list_names():
+        script_ref = os.path.join('$pydir', f'cmig_run_bids_module.py {name}')
     else:
-        script_ref = os.path.join('$pydir', f'{script_name}.py')
+        script_ref = os.path.join('$pydir', f'{name}.py')
 
     output_key = config.get('output_rootdir_from')
     arg_lines = [
@@ -1363,7 +1679,7 @@ def _write_job_script(fpath, script_name, pid, sid, dirs, config, opts, delete_d
         val = opts[key]
         if val is None:
             continue
-        arg_lines.append(f'  --{key} {" ".join(str(v) for v in val) if isinstance(val, list) else val}')
+        arg_lines.append(f'  --{key} {_arg_value(key, val)}')
     if config.get('mrt_flag', 1):
         for key in ('appver', 'appdir', 'pubsdir', 'mrtdir', 'mrtdir_target'):
             arg_lines.append(f'  --{key} {opts[key]}')
@@ -1376,6 +1692,8 @@ def _write_job_script(fpath, script_name, pid, sid, dirs, config, opts, delete_d
             f.write(f'setenv CMIG_MATLAB_ADDPATH {opts["matlab_addpath"]}\n')
         f.write('\n')
         _write_deletions(f, delete_dirs)
+        _write_nproc(f, config, opts)
+        f.write(_local_tmp_line(fpath, config, opts))
         f.write(f'{opts.get("python_cmd") or DEFAULT_PYTHON_CMD} -u {script_ref} \\\n')
         for line in arg_lines[:-1]:
             f.write(f'{line} \\\n')
@@ -1505,13 +1823,14 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
               despike_flag=None, exclude_noncompliant_flag=None, T2_flag=0,
               FS_version=DEFAULT_FS_VERSION, compiled_flag=1,
               reproducible_flag=None, pc_flag=0, func_flag=None,
-              dwi_flag=None, dwi_n_cpus=None, analyze_anat_flag=None,
+              dwi_flag=None, dwi_t2w_flag=None, dwi_n_cpus=None, analyze_anat_flag=None,
+              fsurf_flag=None, postqc_anat_flag=None, postqc_fsurf_flag=None,
               std_orient=None, appver=DEFAULT_APPVER, appdir=DEFAULT_APPDIR,
               pubsdir=DEFAULT_PUBSDIR, mrtdir=DEFAULT_MRTDIR,
               mrtdir_target=DEFAULT_MRTDIR_TARGET, pydir=DEFAULT_PYDIR,
               python_cmd=DEFAULT_PYTHON_CMD, stale_flag=1, image=None,
               image_binds=None, fs_license=None, dataset_name=None,
-              matlab_addpath=None):
+              matlab_addpath=None, local_tmp_flag=0):
     """The job options make_session_job writes into a job script, and
     stale_flag, which it reads itself. With image (a singularity image file
     of the CMIG BIDS app), the job runs the script in it through run.py;
@@ -1519,7 +1838,11 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
     fs_license, the host's FreeSurfer license file, bound in; dataset_name,
     passed to run.py; matlab_addpath, dirs set as CMIG_MATLAB_ADDPATH in host
     jobs (compiled_flag 0: run working copies). image and fs_license are made
-    absolute and must exist. Raises ValueError."""
+    absolute and must exist. dwi_n_cpus, a number or 'nproc' (the job script
+    takes it from nproc, the CPUs the job may use). local_tmp_flag 1: the
+    job of a script with tmp_arg runs through cmig_local_tmp.bash (modules'
+    temporary directories on node-local disk where there is room). Raises
+    ValueError."""
     if image:
         image = os.path.abspath(image)
         if not os.path.exists(image):
@@ -1528,6 +1851,11 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
         fs_license = os.path.abspath(fs_license)
         if not os.path.isfile(fs_license):
             raise ValueError(f'FreeSurfer license not found: {fs_license}')
+    if dwi_n_cpus is not None and dwi_n_cpus != NPROC_VALUE:
+        try:
+            dwi_n_cpus = int(dwi_n_cpus)
+        except (TypeError, ValueError):
+            raise ValueError(f'dwi_n_cpus: a number or {NPROC_VALUE}, not {dwi_n_cpus}')
     return dict(
         gradunwarp_flag=gradunwarp_flag,
         cleanup_flag=cleanup_flag, task=task, acq_types=acq_types,
@@ -1542,14 +1870,16 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
         T2_flag=T2_flag, FS_version=FS_version, compiled_flag=compiled_flag,
         reproducible_flag=reproducible_flag,
         pc_flag=pc_flag, func_flag=func_flag, dwi_flag=dwi_flag,
-        dwi_n_cpus=dwi_n_cpus,
-        analyze_anat_flag=analyze_anat_flag, std_orient=std_orient,
-        ignore_delay_flag=None, ignore_delay_tasks=None,
+        dwi_t2w_flag=dwi_t2w_flag, dwi_n_cpus=dwi_n_cpus,
+        analyze_anat_flag=analyze_anat_flag, fsurf_flag=fsurf_flag,
+        postqc_anat_flag=postqc_anat_flag, postqc_fsurf_flag=postqc_fsurf_flag,
+        std_orient=std_orient, ignore_delay_flag=None, ignore_delay_tasks=None,
         appver=appver, appdir=appdir, pubsdir=pubsdir,
         mrtdir=mrtdir, mrtdir_target=mrtdir_target, pydir=pydir,
         python_cmd=python_cmd, stale_flag=stale_flag, image=image,
         image_binds=image_binds, fs_license=fs_license,
         dataset_name=dataset_name, matlab_addpath=matlab_addpath,
+        local_tmp_flag=int(local_tmp_flag or 0),
     )
 
 
@@ -1597,6 +1927,7 @@ def status_rows(script_name, pid, sid, dirs, opts=None):
     absent or unreadable). Unlike check_session(), which stops at the first
     failing file, this gives them all; the error catalog reads it."""
     config = SCRIPT_CONFIG[script_name]
+    opts = _config_opts(config, opts)
     tasks = _session_tasks(pid, sid, dirs, opts)
     entries = [e for group in _expand_status_files(
         _status_files(config, tasks, opts, pid, sid, dirs), tasks) for e in group]
@@ -1626,15 +1957,48 @@ def status_rows(script_name, pid, sid, dirs, opts=None):
 def check_session(script_name, pid, sid, dirs, opts, delay_flags=None):
     """One session's status from its status files, writing nothing: (status,
     errmsg), status one of done, failed, stale, pending."""
+    config = SCRIPT_CONFIG[script_name]
     status, errmsg, _ = _check_session_status(
-        pid, sid, dirs, SCRIPT_CONFIG[script_name], opts, delay_flags=delay_flags)
+        pid, sid, dirs, config, _config_opts(config, opts),
+        delay_flags=delay_flags)
     return status, errmsg
 
 
+def errflag_deleted_steps(script_name, pid, sid, dirs, opts, errflag,
+                          delay_flags=None):
+    """The step table's steps whose outputs errflag's deletion takes, as
+    make_session_job finds them (its info deleted, less the stale steps),
+    without writing a script: set() where errflag is 0 or no status of the
+    job failed (a retry after a crash deletes nothing for errflag); None
+    where it deletes a module's or the session's directories instead."""
+    config = SCRIPT_CONFIG[script_name]
+    if errflag < 1 or config.get('no_delete'):
+        return set()
+    opts = _config_opts(config, opts)
+    session_status, _, failed_entry = _check_session_status(
+        pid, sid, dirs, config, opts, delay_flags=delay_flags)
+    if session_status != 'failed':
+        return set()
+    gone = set()
+    tasks = _session_tasks(pid, sid, dirs, opts)
+    if errflag == 1:
+        if not failed_entry[2] and config.get('stale_steps') and \
+                _failed_step_deletions(pid, sid, dirs, config, opts, tasks, gone=gone):
+            return gone
+        return set() if config.get('delete_steps_only') else None
+    if _steps_only(config, opts):
+        _steps_only_deletions(pid, sid, dirs, config, opts, failed_entry, gone)
+        return gone
+    return None
+
+
 def make_session_job(script_name, pid, sid, dirs, opts, jobdir, job_id,
-                     errflag=0, newflag=True, delay_flags=None, verbose=True):
+                     errflag=0, newflag=True, delay_flags=None, verbose=True,
+                     info=None):
     """Check one session's status and, where it needs a job, write its job
-    script jobdir/<job_id>.csh. Returns (status, errmsg, fpath):
+    script jobdir/<job_id>.csh. info, a dict, gets deleted: the names of the
+    step table's steps whose outputs the job deletes first. Returns (status,
+    errmsg, fpath):
       status  missing  a required input directory, or (behavioral step) any
                        task events, is absent; no job
               failed   a module failed; a job only with errflag >= 1, with
@@ -1645,8 +2009,12 @@ def make_session_job(script_name, pid, sid, dirs, opts, jobdir, job_id,
       fpath   the job script written, or None
     """
     config = SCRIPT_CONFIG[script_name]
+    opts = _config_opts(config, opts)
     scan_dir = dirs[config['scan_dir_arg']]
     task = opts.get('task')
+    deleted = set()
+    if info is not None:
+        info['deleted'] = deleted
 
     missing = [s for s in config.get('required_subdirs', [])
                if not os.path.isdir(os.path.join(scan_dir, pid, sid, s))]
@@ -1654,6 +2022,16 @@ def make_session_job(script_name, pid, sid, dirs, opts, jobdir, job_id,
         if verbose:
             print(f'skipping {pid} {sid}: missing input directory: {missing[0]}')
         return 'missing', f'missing input directory: {missing[0]}', None
+    # a job definition of only optional status files (the dwi job) with none
+    #   expected for the session (no usable dwi data in rawdata, or no
+    #   processed T1w, _dwi_anat_ok) has no work
+    if not config['status_files'] and not config.get('events_status') and \
+            not config.get('modality_status') and not _status_files(
+                config, _session_tasks(pid, sid, dirs, opts), opts, pid, sid, dirs):
+        if verbose:
+            print(f'skipping {pid} {sid}: no status files expected')
+        return 'missing', ('no status files expected (no usable data in rawdata, '
+                           'or no processed T1w for the dwi steps)'), None
 
     job_opts = opts
     if 'ignore_delay_tasks' in config['extra_args']:
@@ -1697,6 +2075,7 @@ def make_session_job(script_name, pid, sid, dirs, opts, jobdir, job_id,
             print(f'{pid} {sid}: stale, {errmsg or "an input ran after the output"}')
         if isinstance(failed_entry, dict):
             delete_dirs += failed_entry['cmds']
+            deleted.update(f['step'] for f in failed_entry['found'])
             write_stale_rows(jobdir, pid, sid, failed_entry['found'])
         elif failed_entry and failed_entry[2] and not config.get('no_delete'):
             delete_dirs.append(os.path.join(dirs[failed_entry[0]], failed_entry[2]))
@@ -1710,12 +2089,17 @@ def make_session_job(script_name, pid, sid, dirs, opts, jobdir, job_id,
             if not delete_subdir and config.get('stale_steps'):
                 cmds = _failed_step_deletions(
                     pid, sid, dirs, config, opts,
-                    _session_tasks(pid, sid, dirs, opts))
+                    _session_tasks(pid, sid, dirs, opts), gone=deleted)
             if cmds:
                 delete_dirs += cmds
-            else:
+            elif not config.get('delete_steps_only'):
                 subdir = delete_subdir or _module_subdir(pid, sid, subpath_tmpl)
                 delete_dirs.append(os.path.join(dirs[dir_key], subdir))
+        elif _steps_only(config, opts):
+            # the outputs of every step the job runs, not the session
+            #   directories, which hold other jobs' outputs
+            delete_dirs += _steps_only_deletions(
+                pid, sid, dirs, config, opts, failed_entry, deleted)
         else:
             seen = set()
             for dir_key, subpath_tmpl in _status_files(
@@ -1771,8 +2155,12 @@ def cmig_mkjobs_bids_pipeline(
     pc_flag=0,
     func_flag=None,
     dwi_flag=None,
+    dwi_t2w_flag=None,
     dwi_n_cpus=None,
     analyze_anat_flag=None,
+    fsurf_flag=None,
+    postqc_anat_flag=None,
+    postqc_fsurf_flag=None,
     std_orient=None,
     appver=DEFAULT_APPVER,
     appdir=DEFAULT_APPDIR,
@@ -1782,6 +2170,7 @@ def cmig_mkjobs_bids_pipeline(
     pydir=DEFAULT_PYDIR,
     python_cmd=DEFAULT_PYTHON_CMD,
     matlab_addpath=None,
+    local_tmp_flag=0,
     newflag=True,
     errflag=0,
     max_jobs=None,
@@ -1887,6 +2276,8 @@ def cmig_mkjobs_bids_pipeline(
         1 = create jobs for sessions with prior errors; delete the failed module's
             modality dir ({pid}/{sid}/<mod>), or session dir for a session-level status
         2 = create jobs for sessions with prior errors; delete all session output dirs
+            (a pipeline with dwi_flag 0 or func_flag 0, or delete_steps_only: the
+            outputs of the steps it runs, and its behavioral step's)
     max_jobs : int, optional
         maximum number of job scripts to create
         default: no limit
@@ -2006,14 +2397,16 @@ def cmig_mkjobs_bids_pipeline(
             exclude_noncompliant_flag=exclude_noncompliant_flag, T2_flag=T2_flag,
             FS_version=FS_version, compiled_flag=compiled_flag,
             reproducible_flag=reproducible_flag, pc_flag=pc_flag,
-            func_flag=func_flag, dwi_flag=dwi_flag, dwi_n_cpus=dwi_n_cpus,
-            analyze_anat_flag=analyze_anat_flag,
+            func_flag=func_flag, dwi_flag=dwi_flag, dwi_t2w_flag=dwi_t2w_flag,
+            dwi_n_cpus=dwi_n_cpus,
+            analyze_anat_flag=analyze_anat_flag, fsurf_flag=fsurf_flag,
+            postqc_anat_flag=postqc_anat_flag, postqc_fsurf_flag=postqc_fsurf_flag,
             std_orient=std_orient, appver=appver,
             appdir=appdir, pubsdir=pubsdir, mrtdir=mrtdir,
             mrtdir_target=mrtdir_target, pydir=pydir, python_cmd=python_cmd,
             stale_flag=stale_flag, image=image, image_binds=image_binds,
             fs_license=fs_license, dataset_name=dataset_name,
-            matlab_addpath=matlab_addpath)
+            matlab_addpath=matlab_addpath, local_tmp_flag=local_tmp_flag)
     except ValueError as e:
         print(f'ERROR: {e}', file=sys.stderr)
         sys.exit(1)
@@ -2188,11 +2581,28 @@ def parse_args():
     parser.add_argument('--dwi_flag', type=int, default=None, choices=[0, 1],
                         help='cmig_pipeline_bids: run the dwi steps (default: '
                              'none, the pipeline\'s own default 1)')
-    parser.add_argument('--dwi_n_cpus', type=int, default=None,
-                        help='cmig_pipeline_bids: threads for the dwi processing tools '
-                             '(default: none, the pipeline\'s own default 8)')
+    parser.add_argument('--dwi_t2w_flag', type=int, default=None, choices=[0, 1],
+                        help='cmig_pipeline_bids: run the dwi steps on the processed '
+                             'T2w for a session with no processed T1w (e.g. HBCD) '
+                             '(default: none, the pipeline\'s own default 0: no dwi '
+                             'steps without a T1w)')
+    parser.add_argument('--dwi_n_cpus', default=None,
+                        help='cmig_pipeline_bids: threads for the dwi processing tools, '
+                             'a number or nproc (the job script takes the CPUs the '
+                             'job may use from nproc) (default: none, the '
+                             'pipeline\'s own default 8)')
     parser.add_argument('--analyze_anat_flag', type=int, default=None, choices=[0, 1],
                         help='cmig_pipeline_bids: run cmig_analyze_bids_anat (default: '
+                             'none, the pipeline\'s own default 1)')
+    parser.add_argument('--fsurf_flag', type=int, default=None, choices=[0, 1],
+                        help='cmig_pipeline_bids: run cmig_fsurf_bids; 0: the '
+                             'recon\'s status tells whether it succeeded (default: '
+                             'none, the pipeline\'s own default 1)')
+    parser.add_argument('--postqc_anat_flag', type=int, default=None, choices=[0, 1],
+                        help='cmig_pipeline_bids: run cmig_postqc_bids_anat (default: '
+                             'none, the pipeline\'s own default 1)')
+    parser.add_argument('--postqc_fsurf_flag', type=int, default=None, choices=[0, 1],
+                        help='cmig_pipeline_bids: run cmig_postqc_bids_fsurf (default: '
                              'none, the pipeline\'s own default 1)')
     parser.add_argument('--pc_flag', type=int, default=0, choices=[0, 1],
                         help='Run protocol compliance check after rawqc (default: 0)')
@@ -2223,6 +2633,10 @@ def parse_args():
                         help='Directories (separated by :) the host jobs put first '
                              'on the MATLAB path with --compiled_flag 0, e.g. '
                              'working copies (sets CMIG_MATLAB_ADDPATH)')
+    parser.add_argument('--local_tmp_flag', type=int, default=0, choices=[0, 1],
+                        help='1: the jobs of a script with temporary directories put '
+                             'them in a per-job folder on node-local disk where there '
+                             'is room ({0}) (default: %(default)s)'.format(LOCAL_TMP_SCRIPT))
     parser.add_argument('--python_cmd', default=DEFAULT_PYTHON_CMD,
                         help='Python the job scripts run, e.g. the cmig_python3 '
                              'wrapper of the python singularity image (default: '
@@ -2249,7 +2663,8 @@ def parse_args():
     parser.add_argument('--errflag', type=int, default=0, choices=[0, 1, 2],
                         help='0=skip prior-error sessions, 1=create job and delete the failed '
                              'module\'s modality dir, 2=create job and delete all session output '
-                             '(default: 0)')
+                             '(a pipeline with dwi_flag 0 or func_flag 0: its own steps\' '
+                             'outputs) (default: 0)')
     parser.add_argument('--max_jobs', type=int, default=None,
                         help='Maximum number of jobs to create (default: no limit)')
     parser.add_argument('--seslist', nargs='+', default=None,
@@ -2315,8 +2730,12 @@ def main():
         pc_flag=args.pc_flag,
         func_flag=args.func_flag,
         dwi_flag=args.dwi_flag,
+        dwi_t2w_flag=args.dwi_t2w_flag,
         dwi_n_cpus=args.dwi_n_cpus,
         analyze_anat_flag=args.analyze_anat_flag,
+        fsurf_flag=args.fsurf_flag,
+        postqc_anat_flag=args.postqc_anat_flag,
+        postqc_fsurf_flag=args.postqc_fsurf_flag,
         std_orient=args.std_orient,
         tracking_csv=args.tracking_csv,
         delay_flags_dir=args.delay_flags_dir,
@@ -2332,6 +2751,7 @@ def main():
         pydir=args.pydir,
         python_cmd=args.python_cmd,
         matlab_addpath=args.matlab_addpath,
+        local_tmp_flag=args.local_tmp_flag,
         newflag=bool(args.newflag),
         errflag=args.errflag,
         max_jobs=args.max_jobs,

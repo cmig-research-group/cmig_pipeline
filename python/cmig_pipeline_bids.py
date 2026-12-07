@@ -12,13 +12,21 @@ The MATLAB modules run through cmig_run_bids_module.py. The func steps (the
 behavioral step, proc_func, analyze_func, postqc_func and postqc_fmap
 acq-func) run when --func_flag is 1 (the default) and the session has task
 fMRI data in rawdata; the dwi steps (proc_dwi, analyze_dwi, postqc_dwi and
-postqc_fmap acq-dwi) the same way, with --dwi_flag and dwi data in rawdata.
+postqc_fmap acq-dwi) the same way, with --dwi_flag and dwi data in rawdata,
+and only for a session with a processed T1w (desc-preproc_T1w in
+proc_rootdir); --dwi_t2w_flag 1 (default 0) runs them on a processed T2w
+where there is no processed T1w (cmig_proc_dwi.bash's T2w path).
 cmig_proc_bids_dwi needs the dwi tools (the CMIG BIDS app image) and 2 or more
 CPUs (Synb0-DISCO's inference); it runs its tools with --dwi_n_cpus threads
-(default 8), so the thread count does not depend on the host; its
-intermediate folder is {tmpdir}/{pid}_{sid}_proc_dwi, tmpdir the job's
-(SCRATCHROOT, else TMPDIR or /tmp).
---analyze_anat_flag 0 skips cmig_analyze_bids_anat. --forceflag goes to every
+(default 8), so the thread count does not depend on the host.
+--tmp_rootdir (e.g. a job's folder on node-local disk) is where the modules
+make their temporary directories: proc_func, analyze_func, analyze_dwi and
+postqc func, fmap and dwi as their tmp_rootdir, proc_dwi as its --proc_dir;
+without it, in their output directories (proc_dwi's in dwi/proc_dwi).
+--analyze_anat_flag 0 skips cmig_analyze_bids_anat, --postqc_anat_flag 0
+cmig_postqc_bids_anat, --postqc_fsurf_flag 0 cmig_postqc_bids_fsurf;
+--fsurf_flag 0 skips cmig_fsurf_bids and takes the recon's outcome from its
+status file (errcode 0: the recon succeeded). --forceflag goes to every
 step, --verbose to those that take it (cmig_analyze_bids_behav,
 cmig_analyze_bids_dwi and the postqc modules).
 
@@ -50,11 +58,14 @@ Prev mod: 10/29/2026 by Don Hagler
 Prev mod: 11/02/2026 by Don Hagler
 Prev mod: 11/03/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
-Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/13/2026 by Don Hagler
+Prev mod: 11/13/2026 by Don Hagler
+Prev mod: 11/28/2026 by Don Hagler
+Prev mod: 11/30/2026 by Don Hagler
+Last mod: 12/01/2026 by Don Hagler
 """
 
 import argparse
+import glob
 import os
 import sys
 from argparse import Namespace
@@ -65,6 +76,7 @@ import cmig_select_bids_func_runs
 import cmig_fsurf_bids
 import cmig_proc_bids_dwi
 import cmig_run_bids_module
+import cmig_write_status
 
 DEFAULT_APPVER = 'mmps_dev'
 DEFAULT_APPDIR = '/usr/pubsw/packages/MMPS/apps'
@@ -93,6 +105,18 @@ def has_dwi(pid, sid, raw_rootdir):
     fnames, _ = cmig_get_bids_data.get_bids_data(
         pid, sid, raw_rootdir, modality='dwi', series_type='_dwi')
     return bool(fnames)
+
+
+def dwi_anat(pid, sid, proc_rootdir, t2w_flag=0):
+    """The processed anat proc dwi registers to, 'T1w', or with t2w_flag
+    'T2w' where there is no T1w; None for neither. Matched as
+    cmig_proc_dwi.bash's find_anat matches it; the one test of it, for this
+    pipeline and cmig_mkjobs_bids_pipeline.py."""
+    for suffix in ('T1w', 'T2w') if t2w_flag else ('T1w',):
+        if glob.glob(os.path.join(proc_rootdir, pid, sid, 'anat',
+                                  f'{pid}_{sid}*_desc-preproc_{suffix}.nii*')):
+            return suffix
+    return None
 
 
 def _demarcate(module):
@@ -127,10 +151,21 @@ def build_parser():
     parser.add_argument('--dwi_flag', type=int, default=1, choices=[0, 1],
                         help='Run the dwi steps, for a session with dwi data '
                              '(default: 1)')
+    parser.add_argument('--dwi_t2w_flag', type=int, default=0, choices=[0, 1],
+                        help='Run the dwi steps on the processed T2w for a session '
+                             'with no processed T1w (e.g. HBCD); 0: dwi steps '
+                             'skipped without a processed T1w (default: 0)')
     parser.add_argument('--dwi_n_cpus', type=int, default=8,
                         help='Threads for the dwi processing tools (default: 8)')
     parser.add_argument('--analyze_anat_flag', type=int, default=1, choices=[0, 1],
                         help='Run cmig_analyze_bids_anat (default: 1)')
+    parser.add_argument('--fsurf_flag', type=int, default=1, choices=[0, 1],
+                        help='Run cmig_fsurf_bids; 0: the recon\'s status file '
+                             'tells whether it succeeded (default: 1)')
+    parser.add_argument('--postqc_anat_flag', type=int, default=1, choices=[0, 1],
+                        help='Run cmig_postqc_bids_anat (default: 1)')
+    parser.add_argument('--postqc_fsurf_flag', type=int, default=1, choices=[0, 1],
+                        help='Run cmig_postqc_bids_fsurf (default: 1)')
     parser.add_argument('--task', nargs='+', default=None,
                         help='Task labels to analyze (default: whatever the session has '
                              'usable data for in rawdata)')
@@ -148,6 +183,10 @@ def build_parser():
                              '2=fail on unknown gradwarp type (default: 2)')
     parser.add_argument('--cleanup_flag', type=int, default=1, choices=[0, 1],
                         help='Cleanup intermediate files (default: 1)')
+    parser.add_argument('--tmp_rootdir', default=None,
+                        help='Directory for the modules\' temporary directories, '
+                             'e.g. node-local disk (proc_dwi: its --proc_dir) '
+                             '(default: in the output directories)')
     parser.add_argument('--std_orient', default=None,
                         help='cmig_proc_bids_func output orientation, e.g. LAS or '
                              'LPS; none keeps the input\'s (default: the module\'s, LAS)')
@@ -205,6 +244,8 @@ def run(args):
         mrtdir_target=args.mrtdir_target,
     )
     pid, sid = args.participant_id, args.session_id
+    # given only where set, so a module not given it keeps its own default
+    tmp = {'tmp_rootdir': args.tmp_rootdir} if args.tmp_rootdir else {}
     errmsgs = []     # failures that count against errcode
     notes = []       # messages that travel with errcode 0
 
@@ -262,30 +303,47 @@ def run(args):
             raw_rootdir=args.raw_rootdir, output_rootdir=args.proc_rootdir,
             gradunwarp_flag=args.gradunwarp_flag, cleanup_flag=args.cleanup_flag,
             std_orient=args.std_orient, forceflag=args.forceflag,
-            **infra,
+            **tmp, **infra,
         )
         if errcode != 0:
             errmsgs.append(f'cmig_proc_bids_func: {errmsg}')
             func_ok = False
 
     # the dwi steps run for a session with dwi data, unless turned off; the
-    #   dwi processing registers to the processed T1w
-    dwi_ok = bool(args.dwi_flag) and anat_ok and has_dwi(pid, sid, args.raw_rootdir)
-    if args.dwi_flag and not dwi_ok:
-        print('cmig_pipeline_bids: {0}; dwi steps skipped'.format(
-            'no processed T1w' if not anat_ok else 'no usable dwi data in rawdata'))
+    #   dwi processing registers to the processed T1w (dwi_t2w_flag 1: or T2w)
+    dwi_ok = False
+    if args.dwi_flag:
+        anat = dwi_anat(pid, sid, args.proc_rootdir,
+                        args.dwi_t2w_flag) if anat_ok else None
+        if not has_dwi(pid, sid, args.raw_rootdir):
+            print('cmig_pipeline_bids: no usable dwi data in rawdata; dwi steps skipped')
+        elif not anat:
+            print('cmig_pipeline_bids: no processed T1w{0}; dwi steps skipped'.format(
+                ' or T2w' if args.dwi_t2w_flag else ''))
+        else:
+            dwi_ok = True
+            if anat != 'T1w':
+                print(f'cmig_pipeline_bids: no processed T1w; dwi processed with the {anat}')
     if dwi_ok:
         _demarcate('cmig_proc_bids_dwi')
         errcode, errmsg = cmig_proc_bids_dwi.proc_dwi(
             pid, sid, args.raw_rootdir, args.proc_rootdir,
             n_cpus=args.dwi_n_cpus, cleanup_flag=args.cleanup_flag,
-            forceflag=args.forceflag)
+            proc_dir=args.tmp_rootdir, forceflag=args.forceflag)
         if errcode != 0:
             errmsgs.append(f'cmig_proc_bids_dwi: {errmsg}')
             dwi_ok = False
 
     fsurf_ok = False
-    if anat_ok:
+    if anat_ok and not args.fsurf_flag:
+        # the recon is another job's: its status, not run here
+        status = cmig_write_status.read_status(cmig_write_status.status_fpath(
+            os.path.join(args.fsurf_rootdir, f'{pid}_{sid}'), pid, sid,
+            'desc-fsurf'))
+        fsurf_ok = bool(status) and (status.get('errcode') or '').strip() == '0'
+        print('cmig_pipeline_bids: cmig_fsurf_bids not run; recon {0}'.format(
+            'succeeded' if fsurf_ok else 'not succeeded'))
+    elif anat_ok:
         _demarcate('cmig_fsurf_bids')
         errcode, errmsg = cmig_fsurf_bids.run(Namespace(
             participant_id=pid, session_id=sid,
@@ -313,9 +371,9 @@ def run(args):
             errmsgs.append(f'cmig_analyze_bids_anat: {errmsg}')
 
     postqc = []
-    if anat_ok:
+    if anat_ok and args.postqc_anat_flag:
         postqc.append(('cmig_postqc_bids_anat', {}))
-    if fsurf_ok:
+    if fsurf_ok and args.postqc_fsurf_flag:
         postqc.append(('cmig_postqc_bids_fsurf', {}))
 
     if func_ok and fsurf_ok:
@@ -339,7 +397,7 @@ def run(args):
                 ignore_delay_flag=int(task in args.ignore_delay_tasks),
                 exclude_noncompliant_flag=args.exclude_noncompliant_flag,
                 pydir=args.pydir, forceflag=args.forceflag,
-                **infra,
+                **tmp, **infra,
             )
             if errcode != 0:
                 task_errmsgs.append(f'cmig_analyze_bids_func (task-{task}): {errmsg}')
@@ -359,7 +417,7 @@ def run(args):
             proc_rootdir=args.proc_rootdir, fsurf_rootdir=args.fsurf_rootdir,
             output_rootdir=args.analysis_rootdir, cleanup_flag=args.cleanup_flag,
             verbose=args.verbose, forceflag=args.forceflag,
-            **infra,
+            **tmp, **infra,
         )
         if errcode != 0:
             errmsgs.append(f'cmig_analyze_bids_dwi: {errmsg}')
@@ -367,21 +425,21 @@ def run(args):
     # analyze is not an input to postqc; fsurf is optional to postqc_func,
     #   postqc_dwi and postqc_fmap, which need proc_func or proc_dwi
     if func_ok:
-        postqc.append(('cmig_postqc_bids_func', {}))
+        postqc.append(('cmig_postqc_bids_func', dict(tmp)))
         # it still runs, and fails, when usable field maps were not processed
         if skip_postqc_fmap(pid, sid, args.proc_rootdir, args.raw_rootdir):
             print('cmig_pipeline_bids: no processed and no usable acq-func '
                   'field map; cmig_postqc_bids_fmap skipped')
         else:
-            postqc.append(('cmig_postqc_bids_fmap', {'acq_types': ['func']}))
+            postqc.append(('cmig_postqc_bids_fmap', dict(tmp, acq_types=['func'])))
     if dwi_ok:
-        postqc.append(('cmig_postqc_bids_dwi', {}))
+        postqc.append(('cmig_postqc_bids_dwi', dict(tmp)))
         if skip_postqc_fmap(pid, sid, args.proc_rootdir, args.raw_rootdir,
                             acq_type='dwi'):
             print('cmig_pipeline_bids: no processed and no usable acq-dwi '
                   'field map; cmig_postqc_bids_fmap (acq-dwi) skipped')
         else:
-            postqc.append(('cmig_postqc_bids_fmap', {'acq_types': ['dwi']}))
+            postqc.append(('cmig_postqc_bids_fmap', dict(tmp, acq_types=['dwi'])))
     for name, extra in postqc:
         _demarcate(name)
         errcode, errmsg = cmig_run_bids_module.run_module(

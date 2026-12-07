@@ -3,11 +3,13 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fmap(participant_id,session_
 %
 % Purpose: Automated post-processing QC for BIDS fmap derivatives
 %   Computes stdev/tSNR separately for func and dwi fmaps, AP and PA;
-%   calculates AP-PA mean difference and per-scan RMS from inter-scan mean,
-%     each relative to the mean intensity within the brain mask;
+%   calculates AP-PA mean difference and per-scan RMS from inter-scan mean
+%     (NaN with one scan), each relative to the mean intensity within the
+%     brain mask;
 %   calculates per-scan correlation and centre of mass distance to the
 %   other scans of the same direction;
-%   calculates RMS of the B0 unwarp displacement fields (in mm);
+%   calculates RMS of the B0 unwarp displacement fields (in mm), after
+%     removing the in-brain mean;
 %   computes brain cutoff for the field map scans;
 %   checks the registration of each field map to the T1w
 %
@@ -30,6 +32,9 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fmap(participant_id,session_
 %     {default = {'func','dwi'}}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'verbose': [0|1] display status messages and warnings
 %     {default = 0}
 %   'forceflag': [0|1] overwrite existing output
@@ -45,8 +50,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fmap(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  06/17/2026 by Don Hagler
-% Prev Mod: 11/21/2026 by Don Hagler
-% Last Mod: 11/25/2026 by Don Hagler
+% Prev Mod: 11/28/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -111,6 +116,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   ...
     'acq_types',{'func','dwi'},[],...
     'cleanup_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'verbose',false,[false true],...
     'forceflag',false,[false true],...
   });
@@ -122,6 +128,10 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   parms.outdir  = sprintf('%s/%s/%s/fmap',...
     parms.output_rootdir,parms.participant_id,parms.session_id);
   parms.tmpdir  = sprintf('%s/autoQC',parms.outdir);
+  if ~isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/%s_%s_%s/autoQC',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
+  end
   parms.outstem = sprintf('%s_%s',parms.participant_id,parms.session_id);
 
   if length(parms.acq_types) == 1
@@ -255,6 +265,8 @@ function [parms,procflag] = check_output(parms)
   end
 
   if procflag
+    % outdir too, as the tmpdir may be elsewhere (tmp_rootdir)
+    mmil_mkdir(parms.outdir);
     mmil_mkdir(parms.tmpdir);
   end
 return;
@@ -534,6 +546,8 @@ return;
 
 function scan_rms_vals = calc_scan_diff_rms_fmap(fnamelist_mgz,stdev_outdir,mask)
   scan_rms_vals = nan(length(fnamelist_mgz),1);
+  % NaN with one scan, whose interscan mean is the scan itself
+  if length(fnamelist_mgz) < 2, return; end
   fname_inter_mean = sprintf('%s/fmap_interscan_first_mean.mgz',stdev_outdir);
   if ~exist(fname_inter_mean,'file'), return; end
   vol_inter_mean = fs_load_mgh(fname_inter_mean);
@@ -666,20 +680,23 @@ return;
 
 function [fname_mean,errmsg] = get_dwi_PA_b0(fname_ap,fname_info_ap,fname_mean_ap,parms)
   % first b=0 frame of the processed PA dwi, as the AP side takes the AP
-  %   field map's first frame: the first IntendedFor entry of the AP field
-  %   map (proc dwi's up run); its grid must match the AP mean's, as nothing
-  %   is resampled
+  %   field map's first frame: the first processed dwi (in name order) whose
+  %   B0FieldSource is the AP field map's B0FieldIdentifier; its grid must
+  %   match the AP mean's, as nothing is resampled
   fname_mean = []; errmsg = [];
   try
     if isempty(fname_info_ap) || ~exist(fname_info_ap,'file')
       fname_info_ap = regexprep(fname_ap,'\.nii.*','.json');
     end
     info = jsondecode(fileread(fname_info_ap));
-    uris = cellstr(mmil_getfield(info,'IntendedFor',{}));
-    if isempty(uris) || isempty(uris{1}) || ~strncmp(uris{1},'bids::',6)
-      error('no IntendedFor in %s',fname_info_ap);
+    b0_id = mmil_getfield(info,'B0FieldIdentifier',[]);
+    if ~ischar(b0_id) || isempty(b0_id)
+      error('no B0FieldIdentifier in %s',fname_info_ap);
     end
-    fname_dwi = sprintf('%s/%s',parms.proc_rootdir,uris{1}(7:end));
+    fname_dwi = find_dwi_by_b0source(b0_id,parms);
+    if isempty(fname_dwi)
+      error('no processed dwi with B0FieldSource %s',b0_id);
+    end
     fname_bval = regexprep(fname_dwi,'\.nii.*','.bval');
     if ~exist(fname_dwi,'file') || ~exist(fname_bval,'file')
       error('processed dwi or its bval not found: %s',fname_dwi);
@@ -712,6 +729,28 @@ function [fname_mean,errmsg] = get_dwi_PA_b0(fname_ap,fname_info_ap,fname_mean_a
   catch me
     errmsg = sprintf('PA dwi b0 failed: %s',me.message);
     fprintf('%s: WARNING: %s\n',mfilename,errmsg);
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function fname_dwi = find_dwi_by_b0source(b0_id,parms)
+  % first processed dwi, in name order, whose B0FieldSource (a string or a
+  %   list) includes b0_id; empty if none
+  fname_dwi = [];
+  dwi_dir = sprintf('%s/%s/%s/dwi',parms.proc_rootdir,...
+    parms.participant_id,parms.session_id);
+  dlist = dir(sprintf('%s/*_desc-preproc_dwi.json',dwi_dir));
+  [~,isort] = sort({dlist.name});
+  for k=isort
+    fname_json = sprintf('%s/%s',dwi_dir,dlist(k).name);
+    info = jsondecode(fileread(fname_json));
+    src = mmil_getfield(info,'B0FieldSource',[]);
+    if ischar(src), src = {src}; end
+    if iscell(src) && any(strcmp(src,b0_id))
+      fname_dwi = regexprep(fname_json,'\.json$','.nii.gz');
+      return;
+    end
   end
 return;
 

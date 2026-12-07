@@ -13,10 +13,12 @@ function M_reg = cmig_get_reg_T1w(json)
 %   json: struct loaded from a processed json sidecar
 %
 % Output:
-%   M_reg: 4x4 registration matrix; empty if neither field is present
+%   M_reg: 4x4 registration matrix; empty if neither field is present or
+%     RegistrationMatrixT1w is null (no registration to a T1w)
 %
 % Created:  08/07/2026 by Don Hagler
-% Last Mod: 08/07/2026 by Don Hagler
+% Prev Mod: 08/07/2026 by Don Hagler
+% Last Mod: 12/01/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

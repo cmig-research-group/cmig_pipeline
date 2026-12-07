@@ -41,6 +41,14 @@ reasons and priority) are not read or shown. With --random_order 1
 (default) the sessions are shuffled and the seed printed at the start; with
 0 they are in the file's order (or sorted, from the roots).
 
+Progress is counted in reviews, one per session and modality. At the start
+it prints the reviews selected, those already reviewed (by this reviewer, or
+by --max_nrev reviewers; none with --force), those skipped for lack of input
+roots, if any, and those left to review; after each saved review, "reviewed
+X of N (M left)", N the reviews left at the start. Reviews skipped, locked
+by another reviewer, lacking inputs, or found reviewed when rechecked are
+not counted, so M can stay above 0 at the end.
+
 A review takes a lock on the session and modality
 ({pid}_{sid}_desc-manualpostqc_{modality}_review.lock) when it starts, so a
 second reviewer skips it meanwhile; it expires after --lock_hours and
@@ -52,14 +60,8 @@ tkmedit runs only under FreeSurfer 5.3 (and, on some servers, with MATLAB's
 opengl libraries on LD_LIBRARY_PATH), which the caller sets up.
 
 Created:  10/08/2026 by Don Hagler
-Prev mod: 10/08/2026 by Don Hagler
-Prev mod: 10/09/2026 by Don Hagler
-Prev mod: 10/26/2026 by Don Hagler
-Prev mod: 10/29/2026 by Don Hagler
-Prev mod: 11/06/2026 by Don Hagler
-Prev mod: 11/11/2026 by Don Hagler
-Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/13/2026 by Don Hagler
+Prev mod: 11/13/2026 by Don Hagler
+Last mod: 12/02/2026 by Don Hagler
 """
 
 import argparse
@@ -908,21 +910,22 @@ def recheck_reviewed(args, pid, sid):
 
 
 def review_session(args, pid, sid):
+    """Review the session for args.modality; True if a review was saved."""
     subj = '{0}_{1}'.format(pid, sid)
     why = already_reviewed(args, pid, sid)
     if why:
         if args.verbose:
             print('{0}: {1}, skipping'.format(subj, why))
-        return
+        return False
     inputs, errmsg = get_inputs(args, pid, sid)
     if inputs is None:
         print('{0}: WARNING: skipping {1}: {2}'.format(APPNAME, subj, errmsg))
-        return
+        return False
     lock, holder = take_review_lock(args, pid, sid)
     if lock is None:
         print('{0} ({1}): under review by {2}, skipping'.format(
             subj, args.modality, describe_lock(holder)))
-        return
+        return False
     _, review_lock = lock_paths(args, pid, sid)
     try:
         # again under the locks, as another reviewer may have saved meanwhile
@@ -933,20 +936,20 @@ def review_session(args, pid, sid):
         if why:
             if args.verbose:
                 print('{0}: {1}, skipping'.format(subj, why))
-            return
-        run_review(args, pid, sid, subj, inputs, review_lock, lock)
+            return False
+        return run_review(args, pid, sid, subj, inputs, review_lock, lock)
     finally:
         release_lock(review_lock, lock)
 
 
 def run_review(args, pid, sid, subj, inputs, review_lock, lock):
     """The prompts and viewers for one session and modality, then the save,
-    with the review lock held."""
+    with the review lock held; True if the review was saved."""
     print('\n{0} ({1})'.format(subj, args.modality))
     if prompt_key('press Enter to begin, or s to skip... ',
                   ['\n', 's']) == 's':
         print('skipping...')
-        return
+        return False
     print('  s at any prompt skips, discarding the scores')
     images = get_images(args, pid, sid) if args.images else []
     while True:
@@ -1007,7 +1010,7 @@ def run_review(args, pid, sid, subj, inputs, review_lock, lock):
             continue
         if choice == 's':
             print('skipping...')
-            return
+            return False
         review = {'participant_id': pid, 'session_id': sid,
                   'modality': args.modality,
                   'reviewer_id': args.reviewer_id, 'QC': qc,
@@ -1027,10 +1030,10 @@ def run_review(args, pid, sid, subj, inputs, review_lock, lock):
                 print('{0}: ERROR: not saved: {1}'.format(APPNAME, e))
                 if prompt_valid('retry the save? [y|n]: ',
                                 ['y', 'n']) == 'n':
-                    return
+                    return False
         if args.verbose:
             print('{0}: saved {1}'.format(subj, fpath))
-        return
+        return True
 
 #############################################################################
 # CLI
@@ -1169,6 +1172,31 @@ def session_order(args, sessions):
     return sessions
 
 
+def count_reviews(args, todo, pipeline_roots):
+    """Print the reviews (session and modality) selected, already reviewed,
+    lacking input roots, and left to review; return the number left."""
+    nsel = nrev = nmiss = 0
+    for (pid, sid), mods in todo:
+        root = (pipeline_roots or {}).get((pid, sid))
+        for mod in mods:
+            nsel += 1
+            margs = for_modality(args, mod, root)
+            if any(not getattr(margs, n) for n in NEEDS[mod]):
+                nmiss += 1
+            elif already_reviewed(margs, pid, sid):
+                nrev += 1
+    nleft = nsel - nrev - nmiss
+    who = args.reviewer_id
+    if args.max_nrev > 0:
+        who += ' or by {0} reviewers'.format(args.max_nrev)
+    msg = '{0}: {1} reviews selected (sessions x modalities); {2} already ' \
+          'reviewed by {3}; '.format(APPNAME, nsel, nrev, who)
+    if nmiss:
+        msg += '{0} without input roots; '.format(nmiss)
+    print(msg + '{0} to review'.format(nleft))
+    return nleft
+
+
 def run(args):
     # each session with any requested modality, reviewed for each in turn
     selected = None
@@ -1194,10 +1222,9 @@ def run(args):
             todo.append(((pid, sid), mods))
     if not todo:
         return 1, 'no sessions found'
-    if args.verbose:
-        print('{0}: {1} sessions to review for {2}'.format(
-            APPNAME, len(todo), ', '.join(modalities)))
     todo = session_order(args, todo)
+    nleft = count_reviews(args, todo, pipeline_roots)
+    nsaved = 0
     try:
         for (pid, sid), mods in todo:
             root = (pipeline_roots or {}).get((pid, sid))
@@ -1210,7 +1237,10 @@ def run(args):
                           'pipeline_rootdir and no {4}'.format(
                               APPNAME, pid, sid, mod, ' or '.join(missing)))
                     continue
-                review_session(margs, pid, sid)
+                if review_session(margs, pid, sid):
+                    nsaved += 1
+                    print('{0}: reviewed {1} of {2} ({3} left)'.format(
+                        APPNAME, nsaved, nleft, max(nleft - nsaved, 0)))
     except KeyboardInterrupt:
         print('\n{0}: stopped'.format(APPNAME))
     return 0, ''

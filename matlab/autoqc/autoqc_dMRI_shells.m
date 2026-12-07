@@ -60,15 +60,8 @@ function auto_qcinfo = autoqc_dMRI_shells(indir,varargin)
 %   qcinfo: struct containing metrics related to DTI fit error
 %
 % Created:  11/08/21 by Don Hagler
-% Prev Mod: 01/30/24 by Don Hagler
-% Prev Mod: 04/23/25 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 06/19/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 08/12/2026 by Don Hagler
-% Prev Mod: 08/20/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 12/02/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -958,7 +951,7 @@ return;
 function [censor_info,censor_data] = calc_censor_info(fit,err,data,parms)
   censor_info = [];
   args = mmil_parms2args(parms,parms.info_tags);
-  [censor_info,censor_data,err_vol_norm] = autoqc_dMRI_censor_info(fit,err,args{:});
+  [censor_info,censor_data] = autoqc_dMRI_censor_info(fit,err,args{:});
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

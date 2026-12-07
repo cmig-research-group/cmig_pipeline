@@ -96,6 +96,9 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_dwi(participant_id,session_
 %     {default = 1}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'forceflag': [0|1] overwrite existing output
 %     {default = 0}
 %
@@ -106,36 +109,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_dwi(participant_id,session_
 %   errmsg: error message string
 %
 % Created:  06/08/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 06/09/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 07/14/2026 by Don Hagler
-% Prev Mod: 07/22/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/20/2026 by Don Hagler
-% Prev Mod: 08/24/2026 by Don Hagler
-% Prev Mod: 08/25/2026 by Don Hagler
-% Prev Mod: 08/27/2026 by Don Hagler
-% Prev Mod: 09/03/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/28/2026 by Don Hagler
-% Prev Mod: 10/08/2026 by Don Hagler
-% Prev Mod: 10/17/2026 by Don Hagler
-% Prev Mod: 10/19/2026 by Don Hagler
-% Prev Mod: 10/20/2026 by Don Hagler
-% Prev Mod: 10/21/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Prev Mod: 10/26/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/12/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -393,6 +368,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
     'tukey_flag',true,[false true],...
     'tukey_fact',0.5,[1e-10,1e10],...
     'cleanup_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'verbose',true,[false true],...
     'forceflag',false,[false true],...
   ...
@@ -654,7 +630,12 @@ function [parms,procflag] = check_output(parms)
 
   % set output file stem and temporary directory
   parms.outstem = sprintf('%s_%s',parms.participant_id,parms.session_id);
-  parms.tmpdir = sprintf('%s/analyze_dwi',parms.outdir);
+  if isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/analyze_dwi',parms.outdir);
+  else
+    parms.tmpdir = sprintf('%s/%s_%s_%s/analyze_dwi',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
+  end
 
   % set intermediate file stems (no BIDS entities — these are internal tmpdir files)
   parms.dt_fstem_full  = sprintf('%s/%s_%s',parms.tmpdir,parms.outstem,parms.dt_outfix_full);
@@ -678,8 +659,8 @@ function [parms,procflag] = check_output(parms)
     end
   end
 
-  % create temporary directory (and output directory)
-  if procflag, mmil_mkdir(parms.tmpdir); end
+  % create temporary and output directories (the tmpdir may be elsewhere)
+  if procflag, mmil_mkdir(parms.outdir); mmil_mkdir(parms.tmpdir); end
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -2386,6 +2367,7 @@ function [errcode,errmsg] = concat_dwi_measures(parms, modality)
           'ico_order',parms.ico_order,...
           'sphsmoothsteps',parms.sphsmoothsteps,...
           'fnames_coverage_label',parms.fnames_coverage_label,...
+          'tmpdir',parms.tmpdir,...
           'forceflag',parms.forceflag};
   [~,errcode,errmsg] = cmig_concat_dwi_measures(parms.participant_id,parms.session_id,...
     parms.output_rootdir,modality,args{:});

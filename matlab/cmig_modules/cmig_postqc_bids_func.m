@@ -39,6 +39,9 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_func(participant_id,session_
 %     {default = 99.9}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'verbose': [0|1] display status messages and warnings
 %     {default = 0}
 %   'forceflag': [0|1] overwrite existing output
@@ -51,8 +54,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_func(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/25/2026 by Don Hagler
+% Prev Mod: 11/28/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -119,6 +122,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
     'skipTRs_Siemens',8,[0,Inf],...
     'fMRI_topval_prctile',99.9,[90,100],...
     'cleanup_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'verbose',false,[false true],...
     'forceflag',false,[false true],...
   });
@@ -126,6 +130,10 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   parms.outdir  = sprintf('%s/%s/%s/func',...
     parms.output_rootdir,parms.participant_id,parms.session_id);
   parms.tmpdir  = sprintf('%s/autoQC',parms.outdir);
+  if ~isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/%s_%s_%s/autoQC',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
+  end
   parms.outstem = sprintf('%s_%s',parms.participant_id,parms.session_id);
 return;
 
@@ -206,6 +214,8 @@ function [parms,procflag] = check_output(parms)
   end
 
   if procflag
+    % outdir too, as the tmpdir may be elsewhere (tmp_rootdir)
+    mmil_mkdir(parms.outdir);
     mmil_mkdir(parms.tmpdir);
   end
 return;
@@ -849,6 +859,8 @@ function scan_rms_vals = calc_scan_diff_rms(fnamelist_mgz,stdev_outdir,fname_bra
   % returns one value per element of fnamelist_mgz (group-local); the
   % caller places these at the corresponding global scan indices
   scan_rms_vals = nan(length(fnamelist_mgz),1);
+  % NaN with one scan in the group, whose interscan mean is the scan itself
+  if length(fnamelist_mgz) < 2, return; end
   fname_inter_mean = sprintf('%s/func_inter_mean.mgz',stdev_outdir);
   if ~exist(fname_inter_mean,'file'), return; end
   vol_inter_mean = fs_load_mgh(fname_inter_mean);

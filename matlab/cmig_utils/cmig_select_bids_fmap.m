@@ -6,10 +6,16 @@ function [fname_for,fname_rev,fallback_flag] = cmig_select_bids_fmap(fname_info,
 %   using B0FieldIdentifier/B0FieldSource label matching,
 %   with acquisition time fallback for ambiguous cases
 %
+%   Field maps with no B0FieldIdentifier are skipped when any has one.
+%   A label with one forward and one reverse is a pair; otherwise (or with
+%   no labels at all) a forward and a reverse are paired only when acquired
+%   next to each other, with no other field map in the list between them
+%
 % Required Input:
 %   fname_info: JSON sidecar path for the main scan (func or dwi)
 %   fnames_fmap_data: cell array of fmap NIfTI file paths
 %   fnames_fmap_info: cell array of fmap JSON sidecar paths (same order)
+%     pass field maps of one acquisition type (e.g. acq-func for a bold scan)
 %
 % Output:
 %   fname_for: NIfTI path of forward (PA) fmap; [] if not found
@@ -18,8 +24,8 @@ function [fname_for,fname_rev,fallback_flag] = cmig_select_bids_fmap(fname_info,
 %     label and a substitute pair was chosen, 0 otherwise
 %
 % Created:  06/11/2026 by Don Hagler
-% Prev Mod: 08/27/2026 by Don Hagler
-% Last Mod: 11/12/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/01/2026 by Don Hagler
 %
 
 fname_for = []; fname_rev = []; fallback_flag = 0;
@@ -61,28 +67,47 @@ if ~all(valid)
 end
 if nfmap == 0, return; end
 
-% build fmap pairs: for each unique label, pair forwards with reverses by position
-revflags = get_revflags(fmap_info);
+% skip field maps with no B0FieldIdentifier ('UNKNOWN') when others have one
 fmap_labels = {fmap_info.B0FieldIdentifier};
-[~,~,idx_all] = unique(fmap_labels,'stable');
-n_uniq = max(idx_all);
+unk_flags = strcmp(fmap_labels,'UNKNOWN');
+if any(unk_flags) && ~all(unk_flags)
+  keep = find(~unk_flags);
+  fmap_info = fmap_info(keep);
+  fnames_fmap_data = fnames_fmap_data(keep);
+  fmap_labels = fmap_labels(keep);
+end
+
+% build fmap pairs within each label: a group with one forward and one
+%   reverse is a pair; otherwise a forward and a reverse are paired only when
+%   acquired next to each other, never by position in the file list
+revflags = get_revflags(fmap_info);
+t_order = get_time_order(fmap_info);
+[uniq_labels,~,idx_all] = unique(fmap_labels,'stable');
 s_fmap_for = [];
 s_fmap_rev = [];
-for k = 1:n_uniq
+for k = 1:length(uniq_labels)
   idx = find(idx_all == k);
   f = idx(~revflags(idx));
   r = idx(revflags(idx));
-  if ~isempty(f) && ~isempty(r)
-    npairs = min(length(f),length(r));
-    s_fmap_for(end+1:end+npairs) = f(1:npairs);
-    s_fmap_rev(end+1:end+npairs) = r(1:npairs);
+  if isempty(f) || isempty(r), continue; end
+  if length(f) == 1 && length(r) == 1
+    s_fmap_for(end+1) = f;
+    s_fmap_rev(end+1) = r;
+  else
+    [f,r] = pair_adjacent(idx,revflags,t_order);
+    s_fmap_for(end+1:end+length(f)) = f;
+    s_fmap_rev(end+1:end+length(r)) = r;
   end
 end
 if isempty(s_fmap_for), return; end
 
 % match fmaps by B0FieldIdentifier == scan_label
-% (all-UNKNOWN naturally matches all fmaps: UNKNOWN == UNKNOWN)
-s_match = find(strcmp(fmap_labels,scan_label));
+% NOTE: an unlabeled scan matches none, so it falls back to the nearest pair
+if strcmp(scan_label,'UNKNOWN')
+  s_match = [];
+else
+  s_match = find(strcmp(fmap_labels,scan_label));
+end
 
 % select pair
 if length(s_match) == 2
@@ -90,8 +115,8 @@ if length(s_match) == 2
   s_for = intersect(s_match,s_fmap_for);
   s_rev = intersect(s_match,s_fmap_rev);
 else
-  % no pair carries the scan's label, or the set is ambiguous (multiple
-  %   UNKNOWN pairs, etc.) — choose among the pairs that are available
+  % no pair carries the scan's label, or the set is ambiguous (more than
+  %   one pair with the label, etc.) — choose among the pairs that are available
   % NOTE: the labeled pair may have been rejected upstream, so falling back
   %   here is what keeps the scan corrected rather than skipped
   fallback_flag = isempty(s_match);
@@ -111,6 +136,8 @@ function [s_for,s_rev] = select_nearest_fmap(scan_info,fmap_info,s_fmap_for,s_fm
   phasedir = get_phasedirs(scan_info);
   fmap_phasedirs = get_phasedirs(fmap_info);
   s_valid = find(strcmp(fmap_phasedirs,phasedir));
+  % consider only paired field maps, so the nearest one always has a partner
+  s_valid = intersect(s_valid,[s_fmap_for,s_fmap_rev]);
   if isempty(s_valid), return; end
   % prefer field maps acquired with the same shim settings as the scan
   % NOTE: a borrowed pair shimmed differently estimates a field that does not
@@ -153,6 +180,45 @@ function t_diff = compare_scan_times(scan_info,fmap_info)
     multi_datenums = cellfun(@(x) datenum(x,'yyyy-mm-ddTHH:MM:SS'),multi_times);
     t_diff = multi_datenums - scan_datenum;
   catch
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function t_order = get_time_order(fmap_info)
+  % field map indices sorted by AcquisitionDateTime; empty if any is missing
+  t_order = [];
+  t = nan(1,length(fmap_info));
+  for i = 1:length(fmap_info)
+    try
+      t(i) = datenum(fmap_info(i).AcquisitionDateTime,'yyyy-mm-ddTHH:MM:SS');
+    catch
+    end
+  end
+  if any(isnan(t)), return; end
+  [~,t_order] = sort(t);
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [f,r] = pair_adjacent(idx,revflags,t_order)
+  % pair a forward and a reverse of idx that are consecutive in acquisition
+  %   order with no other field map between them (equal times included)
+  f = []; r = [];
+  if isempty(t_order), return; end
+  i = 1;
+  while i < length(t_order)
+    a = t_order(i); b = t_order(i+1);
+    if ismember(a,idx) && ismember(b,idx) && revflags(a) ~= revflags(b)
+      if revflags(a)
+        f(end+1) = b; r(end+1) = a;
+      else
+        f(end+1) = a; r(end+1) = b;
+      end
+      i = i + 2;
+    else
+      i = i + 1;
+    end
   end
 return;
 

@@ -33,6 +33,9 @@ function [outdir,errcode,errmsg] = cmig_concat_dwi_measures(participant_id,sessi
 %     hemisphere in hemilist order; values outside the label are set to NaN
 %     (if empty, non-cortical vertices are set to 0)
 %     {default = []}
+%   'tmpdir': directory with the input sphere maps
+%     if empty, {outdir}/analyze_dwi
+%     {default = []}
 %   'forceflag': [0|1] overwrite existing output files {default = 0}
 %
 % Output:
@@ -50,16 +53,8 @@ function [outdir,errcode,errmsg] = cmig_concat_dwi_measures(participant_id,sessi
 %   e.g., hemi-L_atlas-ico5_desc-fwhm0_dtiFAgm.mat
 %
 % Created:  06/09/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/28/2026 by Don Hagler
-% Prev Mod: 10/09/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -80,6 +75,7 @@ parms = mmil_args2parms(varargin,{...
   'layerlist',{'gm','wm','gwc'},[],...
   'hemilist',{'lh','rh'},[],...
   'fnames_coverage_label',[],[],...
+  'tmpdir',[],[],...
   'forceflag',false,[false true],...
 ...
   'modality','dwi',[],...
@@ -87,7 +83,8 @@ parms = mmil_args2parms(varargin,{...
 
 outdir = sprintf('%s/%s/%s/%s',...
   parms.output_rootdir,parms.participant_id,parms.session_id,parms.modality);
-tmpdir = sprintf('%s/analyze_dwi',outdir);
+tmpdir = parms.tmpdir;
+if isempty(tmpdir), tmpdir = sprintf('%s/analyze_dwi',outdir); end
 mmil_mkdir(outdir);
 
 % RSI internal → ABCD 7.0 external measure name mapping

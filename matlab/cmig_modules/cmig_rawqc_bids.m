@@ -62,42 +62,8 @@ function [outdir,errcode,errmsg] = cmig_rawqc_bids(participant_id,session_id,inp
 %     retry the failed scans and keep the failure record in the status file
 %
 % Created:  02/24/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Prev Mod: 05/28/2026 by Don Hagler
-% Prev Mod: 06/04/2026 by Don Hagler
-% Prev Mod: 06/05/2026 by Don Hagler
-% Prev Mod: 06/05/2026 by Don Hagler
-% Prev Mod: 06/05/2026 by Don Hagler
-% Prev Mod: 06/07/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 06/11/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/18/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 06/26/2026 by Don Hagler
-% Prev Mod: 06/28/2026 by Don Hagler
-% Prev Mod: 07/09/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/22/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/12/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/20/2026 by Don Hagler
-% Prev Mod: 08/21/2026 by Don Hagler
-% Prev Mod: 08/25/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/22/2026 by Don Hagler
-% Prev Mod: 09/24/2026 by Don Hagler
-% Prev Mod: 09/26/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 10/20/2026 by Don Hagler
-% Prev Mod: 10/23/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 12/01/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -726,9 +692,12 @@ function [fname_for,fname_rev] = find_pepolar_fmaps(fname,parms)
   fname_for = []; fname_rev = [];
   % NOTE: ignore_scans_flag = 1 here too, or a scan whose field maps are marked
   %   unusable would lose its pepolar correction during raw QC
+  % NOTE: only field maps of the scan's own acq type (acq-func for bold,
+  %   acq-dwi for dwi); dwi field maps are not used for func, nor the reverse
+  acq_type = parms.modality;
   [fnames_fmap_data,fnames_fmap_info] = cmig_get_bids_data(...
     parms.participant_id,parms.session_id,parms.input_rootdir,...
-    'fmap','epi',[],[],1);
+    'fmap','epi',[],acq_type,1);
   if isempty(fnames_fmap_data), return; end
   [fpath,fstem] = cmig_get_fileparts(fname);
   fname_info = sprintf('%s/%s.json',fpath,fstem);

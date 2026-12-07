@@ -36,27 +36,8 @@ Command line: write the root sidecars
   cmig_abcd_eprime_to_events.py --rootdir DIR [--task ...] [--forceflag 1]
 
 Created:  05/15/2026 by Don Hagler
-Prev mod: 06/25/2026 by Don Hagler
-Prev mod: 06/29/2026 by Don Hagler
-Prev mod: 07/07/2026 by Don Hagler
-Prev mod: 07/08/2026 by Don Hagler
-Prev mod: 07/09/2026 by Don Hagler
-Prev mod: 07/10/2026 by Don Hagler
-Prev mod: 07/13/2026 by Don Hagler
-Prev mod: 07/24/2026 by Don Hagler
-Prev mod: 07/27/2026 by Don Hagler
-Prev mod: 07/28/2026 by Don Hagler
-Prev mod: 07/29/2026 by Don Hagler
-Prev mod: 07/30/2026 by Don Hagler
-Prev mod: 07/31/2026 by Don Hagler
-Prev mod: 08/03/2026 by Don Hagler
-Prev mod: 08/14/2026 by Don Hagler
-Prev mod: 10/01/2026 by Don Hagler
-Prev mod: 10/05/2026 by Don Hagler
-Prev mod: 10/21/2026 by Don Hagler
-Prev mod: 10/31/2026 by Don Hagler
-Prev mod: 11/01/2026 by Don Hagler
-Last mod: 11/18/2026 by Don Hagler
+Prev mod: 11/18/2026 by Don Hagler
+Last mod: 12/05/2026 by Don Hagler
 """
 from __future__ import print_function
 import codecs
@@ -1090,6 +1071,8 @@ def process_nback(df, outstem, scanner_type, behavioral_only,
 
     Returns (events_df, timing_info, meta, errcode, errmsg).
     events_df extra columns: response_accuracy, block_type, stim_type, target_type
+    A file holding only the second block (TRSyncPROCR2, GetReady2.RTTime)
+    is one run, timed from the run-2 trigger.
     """
     expected_numtrials = 80
     start_delay_Siemens = 6.4
@@ -1173,8 +1156,16 @@ def process_nback(df, outstem, scanner_type, behavioral_only,
     trig1, start1, last_trsync1_idx = _run_timing_nback(is_trsync1, 'getready_rttime', 1)
     trig2, start2, last_trsync2_idx = _run_timing_nback(is_trsync2, 'getready2_rttime', 2)
 
+    only_run2 = False
+    cuefix = pd.to_numeric(df['cuefix_onset'], errors='coerce')
+    if trig1 is None and trig2 is not None:
+        # a file holding only the second block (run-2 trigger): one run
+        only_run2 = True
+        trig_times = [trig2]
+        start_times = [start2]
+        init_times = [_next_row_value(cuefix, last_trsync2_idx, start2)]
     # fallback: cluster approach if TRSync rows not found
-    if trig1 is None:
+    elif trig1 is None:
         trig_list, start_list = _find_run_times_mid_sst(
             df, scanner_type, behavioral_only,
             trig_col='trig_time', getready_col='getready_rttime',
@@ -1196,7 +1187,6 @@ def process_nback(df, outstem, scanner_type, behavioral_only,
         # value forward into the TRSync rows themselves, which a
         # "first value > start_time anywhere in df" search would
         # wrongly match instead of the real next-cue value.
-        cuefix = pd.to_numeric(df['cuefix_onset'], errors='coerce')
         init_times.append(_next_row_value(cuefix, last_trsync1_idx, start1))
 
         if trig2 is not None:
@@ -1206,9 +1196,11 @@ def process_nback(df, outstem, scanner_type, behavioral_only,
 
     n_runs = len(start_times)
 
-    # expected init delays for GE: run1=0.5s, run2=0.0s
+    # expected init delays for GE: run1=0.5s, run2=0.0s (also for a file
+    # holding only the second block)
     if scanner_type == 'GE':
-        exp_init = [0.5 if r == 0 else 0.0 for r in range(n_runs)]
+        exp_init = [0.5 if r == 0 and not only_run2 else 0.0
+                    for r in range(n_runs)]
     else:
         exp_init = [0.0] * n_runs
 
@@ -2406,11 +2398,12 @@ def eprime_to_events(fname_eprime, outdir='.', outstem=None,
         True if the first digit is >=2, else False. An explicit True or
         False always overrides the auto-detected value unconditionally
         (e.g. to compare both interpretations for the same session).
-    fname_wm : str or None
-        REC only: path to the WM (n-back) E-Prime file, read independently
-        of any NBACK processing, to resolve each REC stimulus's 0-back/
-        2-back condition into the `block_type` column. If None, `block_type`
-        is 'n/a' for all rows.
+    fname_wm : str, list of str, or None
+        REC only: path(s) to the session's WM (n-back) E-Prime file(s), read
+        independently of any NBACK processing, to resolve each REC
+        stimulus's 0-back/2-back condition into the `block_type` column. A
+        stimulus takes its block type from the first file that has it. If
+        None, `block_type` is 'n/a' for all rows.
     run_numbers : list of int or None
         Required for MID/SST/NBACK (ignored for REC, which is always a
         single behavioral administration with no BIDS run entity). One
@@ -2591,15 +2584,28 @@ def eprime_to_events(fname_eprime, outdir='.', outstem=None,
 
     elif task == 'REC':
         wm_stim_lookup = {}
-        if fname_wm and os.path.exists(fname_wm):
+        fnames_wm = [fname_wm] if isinstance(fname_wm, str) else \
+            list(fname_wm or [])
+        nconflict = 0
+        for fn_wm in fnames_wm:
+            if not fn_wm or not os.path.exists(fn_wm):
+                continue
             df_wm, ec_wm, em_wm, _ = read_eprime(
-                fname_wm, outstem_eprime_path + '_WM', _WM_COLS, _WM_FIELDS, verbose=verbose)
+                fn_wm, outstem_eprime_path + '_WM', _WM_COLS, _WM_FIELDS, verbose=verbose)
             if ec_wm:
                 if verbose:
                     print('eprime_to_events: WARNING: could not read WM file '
-                          '{}: {}'.format(fname_wm, em_wm))
-            else:
-                wm_stim_lookup = _build_wm_stim_lookup(df_wm)
+                          '{}: {}'.format(fn_wm, em_wm))
+                continue
+            for stim, bt in _build_wm_stim_lookup(df_wm).items():
+                if stim not in wm_stim_lookup:
+                    wm_stim_lookup[stim] = bt
+                elif wm_stim_lookup[stim] != bt:
+                    nconflict += 1
+        if nconflict and verbose:
+            print('eprime_to_events: WARNING: {} stimuli with different block '
+                  'types in the WM files; the first file\'s kept'.format(
+                      nconflict))
         events_df, timing_info, meta, ec, em = process_rec(
             df, outstem_eprime_path, wm_stim_lookup=wm_stim_lookup,
             switch_thresh=switch_thresh, verbose=verbose)

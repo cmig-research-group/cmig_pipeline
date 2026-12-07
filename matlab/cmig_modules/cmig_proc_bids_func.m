@@ -43,6 +43,9 @@ function [outdir,outdir_fmap,errcode,errmsg] = cmig_proc_bids_func(participant_i
 %     {default = 1}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directories
+%     {default = []}
 %   'forceflag': [0|1] overwrite existing output
 %     {default = 0}
 %
@@ -62,44 +65,8 @@ function [outdir,outdir_fmap,errcode,errmsg] = cmig_proc_bids_func(participant_i
 %   errmsg: error message string (empty if no error)
 %
 % Created:  09/23/2025 by Don Hagler
-% Prev Mod: 10/10/2025 by Don Hagler
-% Prev Mod: 10/14/2025 by Don Hagler
-% Prev Mod: 03/12/2026 by Don Hagler
-% Prev Mod: 03/19/2026 by Don Hagler
-% Prev Mod: 04/24/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Prev Mod: 06/01/2026 by Don Hagler
-% Prev Mod: 06/02/2026 by Don Hagler
-% Prev Mod: 06/04/2026 by Don Hagler
-% Prev Mod: 06/11/2026 by Don Hagler
-% Prev Mod: 06/12/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 07/09/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/05/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/12/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/19/2026 by Don Hagler
-% Prev Mod: 08/26/2026 by Don Hagler
-% Prev Mod: 08/27/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/25/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 10/09/2026 by Don Hagler
-% Prev Mod: 10/19/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/09/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/12/2026 by Don Hagler
-% Prev Mod: 11/13/2026 by Don Hagler
-% Prev Mod: 11/14/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/21/2026 by Don Hagler
+% Prev Mod: 12/01/2026 by Don Hagler
+% Last Mod: 12/02/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -184,6 +151,7 @@ function parms = check_parms(participant_id,session_id,input_rootdir,output_root
     'std_orient','LAS',[],...
     'regT1flag',1,[0 1],...
     'cleanup_flag',true,[false true],... % whether tmpdirs are deleted at end
+    'tmp_rootdir',[],[],...
     'forceflag',false,[false true],...
   ... % parameters for cmig_proc_bids_anat
     'anat_select_flag',true,[false true],...
@@ -358,8 +326,15 @@ function [parms,procflag] = check_output(parms)
 
   % set parent tmpdirs so per-scan/per-reference tmpdirs nest under them,
   % enabling selective cleanup (cmig_cleanup_tmpdirs(outdir,tmpdir))
-  parms.tmpdir = sprintf('%s/proc_func',parms.outdir);
-  parms.tmpdir_fmap = sprintf('%s/proc_fmap',parms.outdir_fmap);
+  if isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/proc_func',parms.outdir);
+    parms.tmpdir_fmap = sprintf('%s/proc_fmap',parms.outdir_fmap);
+  else
+    tmproot = sprintf('%s/%s_%s_%s',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
+    parms.tmpdir = sprintf('%s/proc_func',tmproot);
+    parms.tmpdir_fmap = sprintf('%s/proc_fmap',tmproot);
+  end
 
   % check expected output files
   parms.proc_func_flag = check_output_files(parms.fnames_data_func,parms.outdir,parms.forceflag);
@@ -756,7 +731,6 @@ return;
 
 function [parms,errmsg] = check_fmap_pairs(parms)
   errmsg = [];
-  ees_reltol = 1e-4; % relative tolerance for the echo spacing match
   parms.fmap_info = [];
   parms.s_fmap_for = [];
   parms.s_fmap_rev = [];
@@ -766,17 +740,34 @@ function [parms,errmsg] = check_fmap_pairs(parms)
   parms.fmap_info = get_scan_info(parms.fnames_info_fmap);
 
   % identify pairs of forward and reverse field map scans
+  % NOTE: field maps with no B0FieldIdentifier share the default label
+  %   'UNKNOWN'; they are skipped when any field map has a label; with no
+  %   labels at all, a forward and a reverse are paired only when acquired
+  %   next to each other, never by position in the file list
   fmap_revflags = get_revflags(parms.fmap_info);
   fmap_labels = {parms.fmap_info.B0FieldIdentifier};
-  [uniq_fmap_labels,~,idx_all] = unique(fmap_labels,'stable');
-  for i=1:length(uniq_fmap_labels)
-    % NOTE: idx_all holds each scan's group number, not unique's first-occurrence index
-    idx = find(idx_all==i);
-    r = find(fmap_revflags(idx));
-    f = find(~fmap_revflags(idx));
-    if ~isempty(r) && ~isempty(f)
-      % NOTE: a pair is one forward and one reverse scan; anything else is skipped,
-      %   including unassigned field maps, which share the default label
+  unk_flags = strcmp(fmap_labels,'UNKNOWN');
+  s_pairs = zeros(0,2);
+  if all(unk_flags)
+    [s_pairs,tmp_errmsg] = pair_adjacent_fmaps(parms.fmap_info,fmap_revflags);
+    if ~isempty(tmp_errmsg)
+      fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
+      errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+    end
+  else
+    if any(unk_flags) && parms.verbose
+      fprintf('%s: skipping %d field maps with no B0FieldIdentifier\n',...
+        mfilename,nnz(unk_flags));
+    end
+    [uniq_fmap_labels,~,idx_all] = unique(fmap_labels,'stable');
+    for i=1:length(uniq_fmap_labels)
+      if strcmp(uniq_fmap_labels{i},'UNKNOWN'), continue; end
+      % NOTE: idx_all holds each scan's group number, not unique's first-occurrence index
+      idx = find(idx_all==i);
+      r = find(fmap_revflags(idx));
+      f = find(~fmap_revflags(idx));
+      if isempty(r) || isempty(f), continue; end
+      % NOTE: a pair is one forward and one reverse scan; anything else is skipped
       if numel(f)>1 || numel(r)>1
         tmp_errmsg = sprintf('%d forward and %d reverse field maps for B0FieldIdentifier %s; expected one of each',...
           numel(f),numel(r),uniq_fmap_labels{i});
@@ -784,134 +775,176 @@ function [parms,errmsg] = check_fmap_pairs(parms)
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
         continue;
       end
-      s_for = idx(f);
-      s_rev = idx(r);
-
-      % check phase-encode directions
-      phasedirs = get_phasedirs(parms.fmap_info([s_for,s_rev]));
-      if length(unique(phasedirs)) > 1
-        tmp_errmsg = sprintf('phase-encode direction differs for %s and %s (%d vs %d)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).PhaseEncodingDirection,parms.fmap_info(s_rev).PhaseEncodingDirection);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      % check voxel size mismatch
-      if ~isnan(parms.fmap_info(s_for).SliceThickness) && ...
-         ~isnan(parms.fmap_info(s_rev).SliceThickness) && ...
-         parms.fmap_info(s_for).SliceThickness ~= parms.fmap_info(s_rev).SliceThickness
-        tmp_errmsg = sprintf('SliceThickness differs for %s and %s (%g vs %g)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).SliceThickness,parms.fmap_info(s_rev).SliceThickness);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      if ~isnan(parms.fmap_info(s_for).ReconMatrixPE) && ...
-         ~isnan(parms.fmap_info(s_rev).ReconMatrixPE) && ...
-         parms.fmap_info(s_for).ReconMatrixPE ~= parms.fmap_info(s_rev).ReconMatrixPE
-        tmp_errmsg = sprintf('ReconMatrixPE differs for %s and %s (%d vs %d)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).ReconMatrixPE,parms.fmap_info(s_rev).ReconMatrixPE);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      if ~isnan(parms.fmap_info(s_for).FrequencyEncodingSteps) && ...
-         ~isnan(parms.fmap_info(s_rev).FrequencyEncodingSteps) && ...
-         parms.fmap_info(s_for).FrequencyEncodingSteps ~= parms.fmap_info(s_rev).FrequencyEncodingSteps
-        tmp_errmsg = sprintf('FrequencyEncodingSteps differs for %s and %s (%d vs %d)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).FrequencyEncodingSteps,parms.fmap_info(s_rev).FrequencyEncodingSteps);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      if ~isnan(parms.fmap_info(s_for).PhaseEncodingSteps) && ...
-         ~isnan(parms.fmap_info(s_rev).PhaseEncodingSteps) && ...
-         parms.fmap_info(s_for).PhaseEncodingSteps ~= parms.fmap_info(s_rev).PhaseEncodingSteps
-        tmp_errmsg = sprintf('PhaseEncodingSteps differs for %s and %s (%d vs %d)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).PhaseEncodingSteps,parms.fmap_info(s_rev).PhaseEncodingSteps);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      % check echo spacing mismatch, within a relative tolerance: dcm2niix
-      %   derives Philips echo spacing from the water-fat shift, so the two
-      %   directions can differ by a few ppm
-      ees_for = parms.fmap_info(s_for).EffectiveEchoSpacing;
-      ees_rev = parms.fmap_info(s_rev).EffectiveEchoSpacing;
-      if ~isnan(ees_for) && ~isnan(ees_rev) && ...
-         abs(ees_for - ees_rev) > ees_reltol * max(abs(ees_for),abs(ees_rev))
-        tmp_errmsg = sprintf('EffectiveEchoSpacing differs for %s and %s (%g vs %g)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          parms.fmap_info(s_for).EffectiveEchoSpacing,parms.fmap_info(s_rev).EffectiveEchoSpacing);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end      
-      % check slice orientation mismatch
-      if any(parms.fmap_info(s_for).ImageOrientationPatientDICOM ~= parms.fmap_info(s_rev).ImageOrientationPatientDICOM & ...
-             ~(isnan(parms.fmap_info(s_for).ImageOrientationPatientDICOM) & isnan(parms.fmap_info(s_rev).ImageOrientationPatientDICOM)))
-        tmp_errmsg = sprintf('ImageOrientationPatientDICOM differs for %s and %s (%s vs %s)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          strtrim(sprintf('%d ',parms.fmap_info(s_for).ImageOrientationPatientDICOM(:))),...
-          strtrim(sprintf('%d ',parms.fmap_info(s_rev).ImageOrientationPatientDICOM(:))));
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end      
-      % check shim setting mismatch
-      if any(parms.fmap_info(s_for).ShimSetting ~= parms.fmap_info(s_rev).ShimSetting & ...
-             ~(isnan(parms.fmap_info(s_for).ShimSetting) & isnan(parms.fmap_info(s_rev).ShimSetting)))
-        tmp_errmsg = sprintf('ShimSetting differs for %s and %s (%s vs %s)',...
-          parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
-          strtrim(sprintf('%d ',parms.fmap_info(s_for).ShimSetting(:))),...
-          strtrim(sprintf('%d ',parms.fmap_info(s_rev).ShimSetting(:))));
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      % check vox2ras/dimension mismatch between the actual images; JSON
-      % sidecars can match while FOV/cropping/offset differ (e.g. when a
-      % scan operator diverges from protocol). Read headers only (no file
-      % is created; this runs on every invocation, before check_output).
-      [M_for,volsz_for] = read_fmap_header(parms.fnames_data_fmap{s_for});
-      [M_rev,volsz_rev] = read_fmap_header(parms.fnames_data_fmap{s_rev});
-      % tight rotation tolerance: any rotation changes the distortion
-      % pattern (topup cannot correct it); loose offset tolerance: topup's
-      % motion-correction step absorbs a translational offset
-      [~,rotmatch,offmatch,maxrot,maxoff] = ...
-        fs_vox2ras_match(M_for,M_rev,parms.vox2ras_maxdiff,parms.offset_maxdiff);
-      if ~rotmatch || ~offmatch
-        tmp_errmsg = sprintf('vox2ras mismatch for %s and %s (max rotation %0.4f deg, max offset %0.4f mm)',...
-          parms.fnames_data_fmap{s_for},parms.fnames_data_fmap{s_rev},maxrot,maxoff);
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      if any(volsz_for(1:3) ~= volsz_rev(1:3))
-        tmp_errmsg = sprintf('volume dimensions differ for %s and %s ([%s] vs [%s])',...
-          parms.fnames_data_fmap{s_for},parms.fnames_data_fmap{s_rev},...
-          strtrim(sprintf('%d ',volsz_for(1:3))),strtrim(sprintf('%d ',volsz_rev(1:3))));
-        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
-        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-        continue;
-      end
-      parms.s_fmap_for(end+1) = s_for;
-      parms.s_fmap_rev(end+1) = s_rev;
+      s_pairs(end+1,:) = [idx(f),idx(r)];
     end
   end
 
+  % check each pair
+  for i=1:size(s_pairs,1)
+    [ok,tmp_errmsg] = check_fmap_pair(s_pairs(i,1),s_pairs(i,2),parms);
+    if ~ok
+      fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
+      errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      continue;
+    end
+    parms.s_fmap_for(end+1) = s_pairs(i,1);
+    parms.s_fmap_rev(end+1) = s_pairs(i,2);
+  end
+
+  % order the pairs by forward scan
+  [parms.s_fmap_for,ind] = sort(parms.s_fmap_for);
+  parms.s_fmap_rev = parms.s_fmap_rev(ind);
+
   % exclude unpaired fmap scans
+  % NOTE: each pair's indices are mapped into the kept list in pair order,
+  %   so s_fmap_for(i) and s_fmap_rev(i) stay one pair
   s_fmap = union(parms.s_fmap_for,parms.s_fmap_rev);
   parms.fnames_data_fmap = parms.fnames_data_fmap(s_fmap);
   parms.fnames_info_fmap = parms.fnames_info_fmap(s_fmap);
   parms.fmap_info = parms.fmap_info(s_fmap);
-  [~,parms.s_fmap_for] = intersect(s_fmap,parms.s_fmap_for,'stable');
-  [~,parms.s_fmap_rev] = intersect(s_fmap,parms.s_fmap_rev,'stable');
+  [~,parms.s_fmap_for] = ismember(parms.s_fmap_for(:),s_fmap);
+  [~,parms.s_fmap_rev] = ismember(parms.s_fmap_rev(:),s_fmap);
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [s_pairs,errmsg] = pair_adjacent_fmaps(fmap_info,revflags)
+  % pair a forward and a reverse field map that are consecutive in
+  %   acquisition order (equal times included, e.g. a GE combined series);
+  %   the rest are dropped
+  % NOTE: times are compared as cmig_select_bids_fmap does (whole seconds),
+  %   so that it forms the same pairs from the paired list
+  s_pairs = zeros(0,2); errmsg = [];
+  nfmap = length(fmap_info);
+  t = nan(1,nfmap);
+  for i=1:nfmap
+    try
+      t(i) = datenum(fmap_info(i).AcquisitionDateTime,'yyyy-mm-ddTHH:MM:SS');
+    catch
+    end
+  end
+  if any(isnan(t))
+    errmsg = 'field maps without B0FieldIdentifier not paired: missing or unreadable AcquisitionDateTime';
+    return;
+  end
+  [~,t_order] = sort(t);
+  i = 1;
+  while i < nfmap
+    a = t_order(i); b = t_order(i+1);
+    if revflags(a) ~= revflags(b)
+      if revflags(a)
+        s_pairs(end+1,:) = [b,a];
+      else
+        s_pairs(end+1,:) = [a,b];
+      end
+      i = i + 2;
+    else
+      i = i + 1;
+    end
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [ok,errmsg] = check_fmap_pair(s_for,s_rev,parms)
+  % check that a forward and a reverse field map match in acquisition and
+  %   image geometry, so that they can be used together for B0 unwarping
+  ok = false; errmsg = [];
+  ees_reltol = 1e-4; % relative tolerance for the echo spacing match
+  % check phase-encode directions
+  phasedirs = get_phasedirs(parms.fmap_info([s_for,s_rev]));
+  if length(unique(phasedirs)) > 1
+    errmsg = sprintf('phase-encode direction differs for %s and %s (%s vs %s)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).PhaseEncodingDirection,parms.fmap_info(s_rev).PhaseEncodingDirection);
+    return;
+  end
+  % check voxel size mismatch
+  if ~isnan(parms.fmap_info(s_for).SliceThickness) && ...
+     ~isnan(parms.fmap_info(s_rev).SliceThickness) && ...
+     parms.fmap_info(s_for).SliceThickness ~= parms.fmap_info(s_rev).SliceThickness
+    errmsg = sprintf('SliceThickness differs for %s and %s (%g vs %g)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).SliceThickness,parms.fmap_info(s_rev).SliceThickness);
+    return;
+  end
+  if ~isnan(parms.fmap_info(s_for).ReconMatrixPE) && ...
+     ~isnan(parms.fmap_info(s_rev).ReconMatrixPE) && ...
+     parms.fmap_info(s_for).ReconMatrixPE ~= parms.fmap_info(s_rev).ReconMatrixPE
+    errmsg = sprintf('ReconMatrixPE differs for %s and %s (%d vs %d)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).ReconMatrixPE,parms.fmap_info(s_rev).ReconMatrixPE);
+    return;
+  end
+  if ~isnan(parms.fmap_info(s_for).FrequencyEncodingSteps) && ...
+     ~isnan(parms.fmap_info(s_rev).FrequencyEncodingSteps) && ...
+     parms.fmap_info(s_for).FrequencyEncodingSteps ~= parms.fmap_info(s_rev).FrequencyEncodingSteps
+    errmsg = sprintf('FrequencyEncodingSteps differs for %s and %s (%d vs %d)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).FrequencyEncodingSteps,parms.fmap_info(s_rev).FrequencyEncodingSteps);
+    return;
+  end
+  if ~isnan(parms.fmap_info(s_for).PhaseEncodingSteps) && ...
+     ~isnan(parms.fmap_info(s_rev).PhaseEncodingSteps) && ...
+     parms.fmap_info(s_for).PhaseEncodingSteps ~= parms.fmap_info(s_rev).PhaseEncodingSteps
+    errmsg = sprintf('PhaseEncodingSteps differs for %s and %s (%d vs %d)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).PhaseEncodingSteps,parms.fmap_info(s_rev).PhaseEncodingSteps);
+    return;
+  end
+  % check echo spacing mismatch, within a relative tolerance: dcm2niix
+  %   derives Philips echo spacing from the water-fat shift, so the two
+  %   directions can differ by a few ppm
+  ees_for = parms.fmap_info(s_for).EffectiveEchoSpacing;
+  ees_rev = parms.fmap_info(s_rev).EffectiveEchoSpacing;
+  if ~isnan(ees_for) && ~isnan(ees_rev) && ...
+     abs(ees_for - ees_rev) > ees_reltol * max(abs(ees_for),abs(ees_rev))
+    errmsg = sprintf('EffectiveEchoSpacing differs for %s and %s (%g vs %g)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      parms.fmap_info(s_for).EffectiveEchoSpacing,parms.fmap_info(s_rev).EffectiveEchoSpacing);
+    return;
+  end
+  % check slice orientation mismatch
+  if any(parms.fmap_info(s_for).ImageOrientationPatientDICOM ~= parms.fmap_info(s_rev).ImageOrientationPatientDICOM & ...
+         ~(isnan(parms.fmap_info(s_for).ImageOrientationPatientDICOM) & isnan(parms.fmap_info(s_rev).ImageOrientationPatientDICOM)))
+    errmsg = sprintf('ImageOrientationPatientDICOM differs for %s and %s (%s vs %s)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      strtrim(sprintf('%d ',parms.fmap_info(s_for).ImageOrientationPatientDICOM(:))),...
+      strtrim(sprintf('%d ',parms.fmap_info(s_rev).ImageOrientationPatientDICOM(:))));
+    return;
+  end
+  % check shim setting mismatch
+  if any(parms.fmap_info(s_for).ShimSetting ~= parms.fmap_info(s_rev).ShimSetting & ...
+         ~(isnan(parms.fmap_info(s_for).ShimSetting) & isnan(parms.fmap_info(s_rev).ShimSetting)))
+    errmsg = sprintf('ShimSetting differs for %s and %s (%s vs %s)',...
+      parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
+      strtrim(sprintf('%d ',parms.fmap_info(s_for).ShimSetting(:))),...
+      strtrim(sprintf('%d ',parms.fmap_info(s_rev).ShimSetting(:))));
+    return;
+  end
+  % check vox2ras/dimension mismatch between the actual images; JSON
+  % sidecars can match while FOV/cropping/offset differ (e.g. when a
+  % scan operator diverges from protocol). Read headers only (no file
+  % is created; this runs on every invocation, before check_output).
+  [M_for,volsz_for] = read_fmap_header(parms.fnames_data_fmap{s_for});
+  [M_rev,volsz_rev] = read_fmap_header(parms.fnames_data_fmap{s_rev});
+  % tight rotation tolerance: any rotation changes the distortion
+  % pattern (topup cannot correct it); loose offset tolerance: topup's
+  % motion-correction step absorbs a translational offset
+  [~,rotmatch,offmatch,maxrot,maxoff] = ...
+    fs_vox2ras_match(M_for,M_rev,parms.vox2ras_maxdiff,parms.offset_maxdiff);
+  if ~rotmatch || ~offmatch
+    errmsg = sprintf('vox2ras mismatch for %s and %s (max rotation %0.4f deg, max offset %0.4f mm)',...
+      parms.fnames_data_fmap{s_for},parms.fnames_data_fmap{s_rev},maxrot,maxoff);
+    return;
+  end
+  if any(volsz_for(1:3) ~= volsz_rev(1:3))
+    errmsg = sprintf('volume dimensions differ for %s and %s ([%s] vs [%s])',...
+      parms.fnames_data_fmap{s_for},parms.fnames_data_fmap{s_rev},...
+      strtrim(sprintf('%d ',volsz_for(1:3))),strtrim(sprintf('%d ',volsz_rev(1:3))));
+    return;
+  end
+  ok = true;
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1447,6 +1480,9 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
     end
   end
   added.RegistrationMatrixT1w = parms.M_T1_to_BOLD; % registration matrix (i.e., T1 to fMRI)
+  % no T1w registration (e.g., T2w-only session): null, which jsonencode writes
+  %   for NaN (it writes [] as an empty array)
+  if isempty(parms.M_T1_to_BOLD), added.RegistrationMatrixT1w = NaN; end
   added.SourceAffine = M_raw; % original vox2ras matrix
   added.Affine = M_proc; % processed vox2ras matrix
   added.SourceVolumeSize = volsz_raw; % raw volume dimensions (x,y,z,t)

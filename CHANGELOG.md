@@ -3,6 +3,102 @@
 Release notes for the CMIG BIDS pipeline, one section per version (X.Y.Z,
 with its release date), newest first, added to as changes are made.
 
+## 1.1.0 - 2026-12-06
+
+Includes the changes of 1.0.3 (cmig_pipeline_dev only, host scripts,
+2026-11-26).
+
+- Field map pairing in proc func (check_fmap_pairs): field maps with no
+  B0FieldIdentifier (UNKNOWN) are skipped when any field map has one; when
+  none has one, a forward and a reverse are paired only when adjacent in
+  acquisition order. Raw QC (cmig_select_bids_fmap) pairs the same way,
+  per label, instead of by list position, and raw QC's pepolar field maps
+  are only those of the scan's own acquisition type (acq-func for bold,
+  acq-dwi for dwi).
+- RegistrationMatrixT1w is null, not [], in the proc anat and proc func
+  sidecars of a session with no T1w; the dwi sidecar on a T2w reference
+  has RegistrationMatrixT1w null and RegistrationMatrixT2w the identity.
+- cmig_select_scan: a plain scan is dropped when its rec-norm version is
+  also a candidate.
+- cmig_pipeline_bids: the dwi steps run only with a processed T1w
+  (--dwi_t2w_flag 1: or a T2w); new --fsurf_flag (0: recon-all not run,
+  its status read from the recon), --postqc_anat_flag, --postqc_fsurf_flag
+  and --tmp_rootdir.
+- New tmp_rootdir option of proc func, analyze func, analyze dwi and post
+  QC func, dwi and fmap: their temporary folders go under
+  {tmp_rootdir}/{pid}_{sid}_{module} instead of the output folder.
+- Post QC: b0 RMS of each B0dx after removing its in-brain mean (cache file
+  <acq>_B0dx_RMS_demean.mat); inter-scan RMS is NaN for a direction or
+  polarity group with one scan; post QC fmap finds the dwi by B0FieldSource
+  instead of IntendedFor.
+- proc anat exports the brain mask for the T1w only.
+- proc dwi (cmig_proc_dwi.bash): the raw T1w for epi_reg's start is found by
+  the processed T1w's full name; SelectBestB0 and the gradwarp field run
+  ahead of the useT1 block.
+- Rounds and mkjobs (host scripts): node-local tmp (local_tmp_flag,
+  bash/cmig_local_tmp.bash; jobs.tsv tmp_nfs; a sweep of leftover folders,
+  config local_tmp_sweep_hours); node pins in submit_lines and submit_jobs;
+  analyze_anat_flag, fsurf_flag, postqc_anat_flag and postqc_fsurf_flag as
+  skip flags; light jobs where errflag's deletion leaves the done step;
+  NUL bytes and control characters removed from jobs.tsv values.
+- Image: keep_mcr.txt keeps the resources/MATLAB/en subdirectories and the
+  en message catalogs of signal, stats, dsp, nnet, optim, images and
+  parallel; README describes the B0dx files' in-brain mean.
+- cmig_manual_postqc_bids.py: prints at the start the reviews selected
+  (sessions x modalities), those already reviewed and those left to review,
+  and after each saved review "reviewed X of N (M left)".
+- Post QC dwi memory: autoqc_dMRI_censor_info builds the 4D normalized error
+  volumes only when its third output is asked for, and autoqc_dMRI_shells
+  asks for two; peak resident memory of post QC dwi on a 140^3 x 103 session
+  18.0 -> 11.7 GiB, outputs unchanged.
+- --id_events_file of cmig_compile_bids_tabdat.py may carry 0/1 columns
+  smri, fmri, dmri and rawqc: a 0 leaves out that visit's values of the
+  column (the mr_y_qc__raw__ tables and the raw QC series rows: rawqc; the
+  others by their smri, fmri or dmri name components; mr_y_adm__info always
+  included); a missing column includes them. The report lists the visits
+  and columns left out. cmig_concat_bids_sessions keeps only the visits
+  with 1 in its datatype's column (smri, fmri or dmri) when the list has it.
+  Its log says how many sessions are "not among the visits kept from" the
+  list.
+- Rounds (host scripts): an SGE exit_status 137 counts as out of memory only
+  when maxvmem reached 90% of h_vmem times the slots; a job killed by qdel or
+  a node going down is no longer retried at a raised memory.
+- E-Prime converter: REC block types come from every WM file of the
+  session (beh/ ones included), not only the first; an nBack file holding
+  only the second block (run-2 trigger) is converted as one run instead of
+  failing.
+
+## 1.0.3 - 2026-11-26
+
+cmig_pipeline_dev only, host scripts; the compiled app and the image stay
+1.0.2.
+
+- Rounds: the full pipeline as two job types, a main job (cmig_pipeline_bids
+  --dwi_flag 0) and a dwi job (job definition cmig_pipeline_bids_dwi:
+  cmig_pipeline_bids --dwi_flag 1 --func_flag 0 --analyze_anat_flag 0, its
+  status checks, stale steps and deletions limited to proc dwi, analyze dwi,
+  post QC dwi and post QC fmap acq-dwi). New job type keys: after (the dwi
+  job waits for the session's main job, proc anat succeeded and the recon
+  ended; a held main row holds the dwi row "waiting on the full job: ...";
+  the two types never have a session's job in a queue at once), job_limit
+  (the type's own jobs per cluster), fill_clusters (clusters a type takes
+  only once every other type is out of candidates) and light (a dwi job
+  whose proc dwi is done and current runs at 1 CPU on any cluster, outside
+  the type's job_limit, with --dwi_n_cpus 2). Light or not is decided from
+  the status files before the job script is written; candidates that are
+  not light are passed over once no cluster has room for them. jobs.tsv
+  gains light, rounds.tsv types. A row found failed without a job is held
+  where every failing step is a refusal.
+- SGE binding: N slots (even) are submitted -pe smp N -binding linear:N/2
+  (N/2 cores, N hardware threads); 1 slot unbound (no -pe, no -binding);
+  an odd N > 1 is rejected before the round submits. submit_lines and
+  submit_jobs take clustcpu per job.
+- cmig_mkjobs_bids_pipeline.py: --dwi_n_cpus nproc (the job script takes
+  the CPUs the job may use from nproc); errflag 2 of a pipeline run with
+  dwi_flag 0 or func_flag 0 deletes the outputs of the steps it runs and
+  of its behavioral step (and a failing step's module directory), not the
+  session directories, so the other job's outputs are kept.
+
 ## 1.0.2 - 2026-11-25
 
 Includes the changes of 1.0.1 (cmig_pipeline_dev only, host scripts,

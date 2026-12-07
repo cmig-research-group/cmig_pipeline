@@ -14,7 +14,26 @@ compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                     verbose=True)
 
   With id_events_file, an id_events release csv, only the visits it lists
-  (its participant_id and session_id columns) are compiled.
+  (its participant_id and session_id columns) are compiled. The csv may
+  also have 0/1 columns (VISIT_COLS) named smri, fmri, dmri and rawqc: a 0
+  leaves out the visit's values of that column, so that they can wait for
+  their processing while the rest are compiled; a missing column (as in
+  the release id_events) includes every visit's values of that column. A
+  value's column (value_column) is rawqc for the raw QC tables
+  (RAWQC_PREFIX: every mr_y_qc__raw__* table, e.g. mr_y_qc__raw__dmri,
+  mr_y_qc__raw__event, mr_y_qc__raw__tfmri__mid, mr_y_qc__raw__series,
+  mr_y_qc__raw__man__series and its __review), whatever their other
+  components; otherwise that of the first modality component of a
+  session-level column name (MODALITY_TOKENS: smri, t1, t2, fsurf; fmri,
+  tfmri, rsfmri, bold; dmri, dti, rsi), e.g. mr_y_smri__*,
+  mr_y_qc__post__man__fsurf (smri), mr_y_tfmri__* (the beh tables too),
+  mr_y_rsfmri__*, mr_y_qc__post__man__fmri (fmri), mr_y_dti__*,
+  mr_y_rsi__*, mr_y_qc__post__man__dmri (dmri), and column by column in
+  mr_y_qc__mot and mr_y_qc__post__aut; or, for a row of another
+  series-level table (row_column), that of its filename's folder (anat/
+  smri, func/ fmri, dwi/ dmri; fmap/ by its acq entity: acq-dwi dmri,
+  acq-func fmri). A value with none, e.g. mr_y_adm__info, is always
+  included. A table row left with no values is not written.
 
   Reads every sub-*/ses-*/[<modality>/]*.tsv under each rootdir, except the
   *_status.tsv and the *_corrmat.tsv (ROI-by-ROI matrices, released as
@@ -83,7 +102,9 @@ compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
   series_outdir, when not outdir; per table, its rows, the release columns
   present and missing, and the new columns; the columns no rule could
   place; every conflict; and, with id_events_file, the visits under the
-  rootdirs that it does not list.
+  rootdirs that it does not list and, with 0/1 columns, the visits and
+  columns with a 0 (whose inclusion flags, from cmig_set_imgincl_abcd.py,
+  are then 0 where they need the values left out).
 
   A file listed but gone when it is read (removed by a module rerun on the
   session while the compile runs) is skipped with a warning and listed in
@@ -102,7 +123,8 @@ Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/13/2026 by Don Hagler
 Prev mod: 11/15/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
-Last mod: 11/21/2026 by Don Hagler
+Prev mod: 11/21/2026 by Don Hagler
+Last mod: 12/02/2026 by Don Hagler
 """
 from __future__ import print_function
 import argparse
@@ -170,19 +192,115 @@ REVIEW_FILES = [
 ]
 
 
+# the 0/1 columns of an id_events csv: a 0 leaves out the visit's values
+#   of that column (value_column, row_column)
+VISIT_COLS = ['smri', 'fmri', 'dmri', 'rawqc']
+# the raw QC tables (rawqc, pc, pcqc; manual raw QC): every value rawqc,
+#   whatever its other components
+RAWQC_PREFIX = TABLE_PREFIX + 'qc__raw__'
+# a session-level column's modality: that of its first component (after
+#   mr_y_, or after '__', and followed by '_', '__' or the end) in
+#   MODALITY_TOKENS; e.g. not the rsi of rsierr_*
+MODALITY_TOKENS = {
+    'smri': ['smri', 't1', 't2', 'fsurf'],
+    'fmri': ['fmri', 'tfmri', 'rsfmri', 'bold'],
+    'dmri': ['dmri', 'dti', 'rsi'],
+}
+TOKEN_MODALITY = dict((t, m) for m, toks in MODALITY_TOKENS.items()
+                      for t in toks)
+MODALITY_COL = re.compile(r'(?:^' + TABLE_PREFIX + r'|__)(' +
+                          '|'.join(sorted(TOKEN_MODALITY, key=len,
+                                          reverse=True)) +
+                          r')(?=__|_|$)')
+# a series row's modality: its filename's folder, or for fmap/ the folder
+#   its acq entity names
+MODALITY_DIRS = {'anat': 'smri', 'func': 'fmri', 'dwi': 'dmri'}
+
+
 def read_id_events(fname):
-    """The (participant_id, session_id) of every visit in an id_events
-    release csv, which lists every kind of visit, imaging or not."""
+    """(visits, left): the (participant_id, session_id) of every visit in an
+    id_events release csv, which lists every kind of visit, imaging or not;
+    and, for each of its 0/1 columns (VISIT_COLS), the visits with a 0
+    there, {column: set of visits}."""
     visits = set()
+    left = {}
     with open(fname) as fid:
         reader = csv.DictReader(fid)
         if not reader.fieldnames or not set(KEYS) <= set(reader.fieldnames):
             raise ValueError('{} has no {} columns'.format(
                 fname, ' and '.join(KEYS)))
+        vcols = [m for m in VISIT_COLS if m in reader.fieldnames]
+        for m in vcols:
+            left[m] = set()
         for row in reader:
-            visits.add((row['participant_id'].strip(),
-                        row['session_id'].strip()))
-    return visits
+            key = (row['participant_id'].strip(), row['session_id'].strip())
+            visits.add(key)
+            for m in vcols:
+                val = (row[m] or '').strip()
+                if val == '0':
+                    left[m].add(key)
+                elif val != '1':
+                    raise ValueError('{}: {} {} has {} {}, not 0 or 1'.format(
+                        fname, key[0], key[1], m, val or '(empty)'))
+    return visits, left
+
+
+def value_column(col):
+    """The id_events column (VISIT_COLS) of a session-level column: rawqc
+    for a raw QC table's (RAWQC_PREFIX), else its modality (MODALITY_COL),
+    or None."""
+    if col.startswith(RAWQC_PREFIX):
+        return 'rawqc'
+    m = MODALITY_COL.search(col)
+    return TOKEN_MODALITY[m.group(1)] if m else None
+
+
+def row_column(filename, table):
+    """The id_events column (VISIT_COLS) of a series-level row of table:
+    rawqc for a raw QC table (RAWQC_PREFIX), else the modality of its
+    filename (relative to the session), or None."""
+    if table.startswith(RAWQC_PREFIX):
+        return 'rawqc'
+    folder = filename.split('/', 1)[0]
+    if folder == 'fmap':
+        m = re.search(r'_acq-([A-Za-z0-9]+)', filename)
+        return MODALITY_DIRS.get(m.group(1)) if m else None
+    return MODALITY_DIRS.get(folder)
+
+
+class VisitColFilter(object):
+    """The values of a visit compiled: every one, except those of a column
+    (VISIT_COLS) whose id_events value is 0 for the visit (left)."""
+
+    def __init__(self, left=None):
+        self.left = dict((m, v) for m, v in (left or {}).items() if v)
+        self.lvisits = set()
+        for v in self.left.values():
+            self.lvisits |= v
+        self.out = dict((m, set()) for m in self.left)  # visits left out
+        self.col_vcol = {}
+
+    def allows(self, key, vcol):
+        if vcol is None or key not in self.left.get(vcol, ()):
+            return True
+        self.out[vcol].add(key)
+        return False
+
+    def values(self, key, values):
+        """values, less those of the columns left out for key; None when
+        every one of them was left out."""
+        if key not in self.lvisits:
+            return values
+        kept = {}
+        for col, val in values.items():
+            vcol = self.col_vcol.get(col, '')
+            if vcol == '':
+                vcol = self.col_vcol[col] = value_column(col)
+            if self.allows(key, vcol):
+                kept[col] = val
+        if values and not kept:
+            return None
+        return kept
 
 
 def find_session_files(rootdir, sublist=None, seslist=None, visits=None,
@@ -445,7 +563,9 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
         Participants and sessions to include; default all.
     id_events_file : str, optional
         id_events release csv; only the visits it lists (participant_id,
-        session_id) are compiled; default all.
+        session_id) are compiled; default all. A 0 in its optional smri,
+        fmri, dmri or rawqc column (VISIT_COLS) leaves out the visit's
+        values of that column (value_column, row_column).
     series_outdir : str, optional
         Output directory of the series and per-reviewer tables, created if
         absent; default outdir.
@@ -483,15 +603,21 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                                                        phenotype_dir)
     visits = None
     left_out = []      # (pid, sid, rootdir) of the visits not in id_events_file
+    left_vcols = {}    # column -> visits with a 0 in that id_events column
     if id_events_file:
         if not os.path.isfile(id_events_file):
             return written, 1, 'id_events_file not found: {}'.format(
                 id_events_file)
         try:
-            visits = read_id_events(id_events_file)
+            visits, left_vcols = read_id_events(id_events_file)
         except ValueError as e:
             return written, 1, str(e)
         _msg(verbose, '{} visits in {}'.format(len(visits), id_events_file))
+        for vcol in VISIT_COLS:
+            if vcol in left_vcols:
+                _msg(verbose, '{} visits with {} 0, their {} values left '
+                     'out'.format(len(left_vcols[vcol]), vcol, vcol))
+    vfilter = VisitColFilter(left_vcols)
     router = Router(col2tab, tab2cols)
     tables = Tables()
     deferred = []      # (key, {col: value}, fname, candidate table)
@@ -544,6 +670,14 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                 for row in rows:
                     values = dict((c, row[c]) for c in header
                                   if c not in rkeys)
+                    if SERIES_KEY in rkeys:
+                        if not vfilter.allows((pid, sid), row_column(
+                                row[SERIES_KEY], rtable)):
+                            continue
+                    else:
+                        values = vfilter.values((pid, sid), values)
+                        if values is None:
+                            continue
                     tables.add(rtable, tuple(row[k] for k in rkeys), values,
                                fname)
                 continue
@@ -551,6 +685,9 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                 stable = series_table(cols)
                 series_tables[stable] = KEYS + [SERIES_KEY]
                 for row in rows:
+                    if not vfilter.allows((pid, sid),
+                                          row_column(row[SERIES_KEY], stable)):
+                        continue
                     values = dict((c, row[c]) for c in cols
                                   if c != SERIES_KEY)
                     tables.add(stable, (pid, sid, row[SERIES_KEY]), values,
@@ -579,7 +716,9 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
             for col, table in placed.items():
                 by_table.setdefault(table, {})[col] = rows[0][col]
             for table, values in by_table.items():
-                tables.add(table, (pid, sid), values, fname)
+                values = vfilter.values((pid, sid), values)
+                if values is not None:
+                    tables.add(table, (pid, sid), values, fname)
             if rest:
                 router.note_file(rest)
                 deferred.append(((pid, sid),
@@ -611,11 +750,17 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                 continue
             by_table.setdefault(table, {})[col] = val
         for table, values in by_table.items():
-            tables.add(table, key, values, fname)
+            values = vfilter.values(key, values)
+            if values is not None:
+                tables.add(table, key, values, fname)
 
     if visits is not None:
         _msg(verbose, '{} visits not in {}, left out'.format(
             len(left_out), id_events_file))
+    for vcol in VISIT_COLS:
+        if vcol in vfilter.out:
+            _msg(verbose, '{} visits with {} values left out'.format(
+                len(vfilter.out[vcol]), vcol))
     _msg(verbose, '{} files read, {} tables'.format(nfiles, len(tables.rows)))
     if vanished:
         print('{}: WARNING: {} files gone when read, skipped'.format(
@@ -664,7 +809,7 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
     write_report(os.path.join(outdir, REPORT_NAME), rootdirs, nfiles, report,
                  unplaced, skipped, conflicts, id_events_file,
                  left_out, series_outdir if series_outdir != outdir else None,
-                 kind, vanished)
+                 kind, vanished, left_vcols)
     _msg(verbose, 'wrote {} tables and {}'.format(len(written), REPORT_NAME))
     errcode = 0
     errmsg = ''
@@ -677,13 +822,21 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
 
 def write_report(path, rootdirs, nfiles, report, unplaced, skipped,
                  conflicts, id_events_file=None, left_out=None,
-                 series_outdir=None, kind='all', vanished=None):
+                 series_outdir=None, kind='all', vanished=None,
+                 left_vcols=None):
     with open(path, 'w') as fid:
         fid.write('{} report\n'.format(SCRIPTNAME))
         for rootdir in rootdirs:
             fid.write('  root {}\n'.format(rootdir))
+        vcols = [m for m in VISIT_COLS if m in (left_vcols or {})]
         if id_events_file:
             fid.write('  id_events {}\n'.format(id_events_file))
+        if vcols:
+            fid.write('  id_events 0/1 columns {}: a 0 leaves out the '
+                      'visit\'s values of that column\n'.format(
+                          ', '.join(vcols)))
+            fid.write('  the inclusion flags (cmig_set_imgincl_abcd.py) that '
+                      'need the values left out are 0 for those visits\n')
         fid.write('  tables {}\n'.format(
             {'all': 'all (session, series and per-reviewer)',
              'session': 'session (session-level only)',
@@ -724,6 +877,13 @@ def write_report(path, rootdirs, nfiles, report, unplaced, skipped,
                 len(left_out)))
             for pid, sid, rootdir in sorted(left_out):
                 fid.write('  {}\t{}\t{}\n'.format(pid, sid, rootdir))
+        if vcols:
+            out = sorted((pid, sid, m) for m in vcols
+                         for pid, sid in left_vcols[m])
+            fid.write('\nVISITS WITH VALUES LEFT OUT, AN ID_EVENTS 0/1 '
+                      'COLUMN 0 ({})\n'.format(len(out)))
+            for pid, sid, m in out:
+                fid.write('  {}\t{}\t{}\n'.format(pid, sid, m))
 
 
 def build_parser():
@@ -744,7 +904,11 @@ def build_parser():
     parser.add_argument('--id_events_file', default=None,
                         help='id_events release csv; only the visits it lists '
                              '(participant_id, session_id) are compiled '
-                             '(default: all)')
+                             '(default: all); a 0 in its optional smri, '
+                             'fmri, dmri or rawqc column leaves out the '
+                             'visit\'s values of that column (rawqc: the '
+                             'mr_y_qc__raw__* tables; a missing column: '
+                             'included)')
     parser.add_argument('--series_outdir', default=None,
                         help='Output directory of the series-level tables, '
                              '<...>__series, and the manual QC per-reviewer '

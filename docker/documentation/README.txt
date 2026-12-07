@@ -375,6 +375,16 @@ they come from, e.g. Sources
 ["bids:cmig_pipeline_atlases:T1_Atlas/T1_atlas_ABCD.mgz"]. A processed
 field map's IntendedFor names the processed bold or dwi it corrects.
 
+The B0dx files (cmig_proc fmap/<s>_acq-{func,dwi}_desc-AP<r>PA<r>_B0dx)
+are the estimated B0 displacement along the phase-encode axis, in mm.
+Their mean over the brain is not identified: it is set by the rigid
+alignment fitted with the field (topup for func, DRBUDDI for dwi), as a
+uniform displacement and a translation along phase-encode have the same
+effect on the pair. The files keep that mean; the post QC b0_rms columns
+(mr_y_qc__post__aut__fmri__b0_rms, mr_y_qc__post__aut__dmri__b0_rms and
+mr_y_qc__post__series__b0_rms) are the RMS within the field map brain mask
+after removing it, that is, the in-brain standard deviation.
+
 BIDS URIs name another file: bids::<path> within the sidecar's own root,
 bids:<root>:<path> in another root, e.g.
 bids:cmig_proc:sub-01/ses-01/anat/sub-01_ses-01_run-01_desc-preproc_T1w.nii.gz

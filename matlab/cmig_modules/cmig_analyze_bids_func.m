@@ -149,6 +149,9 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_func(participant_id,session
 %     {default = 1}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'forceflag': [0|1] overwrite existing output
 %     {default = 0}
 %
@@ -159,63 +162,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_func(participant_id,session
 %   errmsg: error message string
 %
 % Created:  04/21/2026 by Don Hagler
-% Prev Mod: 05/14/2026 by Don Hagler
-% Prev Mod: 05/15/2026 by Don Hagler
-% Prev Mod: 05/26/2026 by Don Hagler
-% Prev Mod: 05/28/2026 by Don Hagler
-% Prev Mod: 06/01/2026 by Don Hagler
-% Prev Mod: 06/02/2026 by Don Hagler
-% Prev Mod: 06/04/2026 by Don Hagler
-% Prev Mod: 06/05/2026 by Don Hagler
-% Prev Mod: 06/05/2026 by Don Hagler
-% Prev Mod: 06/07/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 06/11/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/30/2026 by Don Hagler
-% Prev Mod: 06/30/2026 by Don Hagler
-% Prev Mod: 07/01/2026 by Don Hagler
-% Prev Mod: 07/02/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/10/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/27/2026 by Don Hagler
-% Prev Mod: 08/28/2026 by Don Hagler
-% Prev Mod: 09/03/2026 by Don Hagler
-% Prev Mod: 09/07/2026 by Don Hagler
-% Prev Mod: 09/08/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/14/2026 by Don Hagler
-% Prev Mod: 09/15/2026 by Don Hagler
-% Prev Mod: 09/16/2026 by Don Hagler
-% Prev Mod: 09/17/2026 by Don Hagler
-% Prev Mod: 09/18/2026 by Don Hagler
-% Prev Mod: 09/23/2026 by Don Hagler
-% Prev Mod: 09/25/2026 by Don Hagler
-% Prev Mod: 09/28/2026 by Don Hagler
-% Prev Mod: 10/03/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 10/08/2026 by Don Hagler
-% Prev Mod: 10/13/2026 by Don Hagler
-% Prev Mod: 10/16/2026 by Don Hagler
-% Prev Mod: 10/19/2026 by Don Hagler
-% Prev Mod: 10/21/2026 by Don Hagler
-% Prev Mod: 10/26/2026 by Don Hagler
-% Prev Mod: 11/02/2026 by Don Hagler
-% Prev Mod: 11/03/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/12/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Prev Mod: 11/21/2026 by Don Hagler
-% Last Mod: 11/22/2026 by Don Hagler
+% Prev Mod: 11/22/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -498,6 +446,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
     'rest_trim_minutes',[],[],... % additional minute values applied only when task=rest; e.g. [10]
     'trim_rand_flag',true,[false true],... % [0|1] randomly select trim frames; if 0, use first N
     'cleanup_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'forceflag',false,[false true],...
   ...
     'ntpoints_rest',375,[1,Inf],... % most TRs kept per run after skipTRs
@@ -995,10 +944,17 @@ function [parms,procflag] = check_output(parms)
   else
     parms.outstem = sprintf('%s_%s_task',parms.participant_id,parms.session_id);
   end
-  if ~isempty(parms.task) && ~iscell(parms.task)
-    parms.tmpdir = sprintf('%s/analyze_func_%s',parms.outdir,parms.task);
+  % with tmp_rootdir, under a per-session, per-module folder there
+  if ~isempty(parms.tmp_rootdir)
+    tmproot = sprintf('%s/%s_%s_%s',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
   else
-    parms.tmpdir = sprintf('%s/analyze_func',parms.outdir);
+    tmproot = parms.outdir;
+  end
+  if ~isempty(parms.task) && ~iscell(parms.task)
+    parms.tmpdir = sprintf('%s/analyze_func_%s',tmproot,parms.task);
+  else
+    parms.tmpdir = sprintf('%s/analyze_func',tmproot);
   end
 
   % check whether output directory exists
@@ -1203,9 +1159,10 @@ function [parms,procflag] = check_output(parms)
     end
   end
 
-  % create temporary directory (and output directory)
+  % create temporary and output directories (the tmpdir may be elsewhere)
   if procflag
     clear_tmpdir_on_new_selection(parms);
+    mmil_mkdir(parms.outdir);
     mmil_mkdir(parms.tmpdir);
     write_tmpdir_selection(parms);
   end
@@ -2116,6 +2073,7 @@ function [errcode,errmsg] = concat_tfmri_stats(parms)
   p.fname_motion  = parms.fname_motion;
   p.motion_labels = parms.motion_labels;
   p.deriv_flag    = parms.deriv_flag;
+  p.tmpdir        = parms.tmpdir;
   p.forceflag     = parms.forceflag;
   a = mmil_parms2args(p);
   [~,errcode,errmsg] = cmig_concat_tfmri_stats(parms.participant_id,...

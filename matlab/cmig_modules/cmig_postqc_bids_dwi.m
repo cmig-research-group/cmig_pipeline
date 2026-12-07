@@ -26,6 +26,9 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_dwi(participant_id,session_i
 %     {default = 10}
 %   'cleanup_flag': [0|1] whether to remove temporary directories
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'verbose': [0|1] display status messages and warnings
 %     {default = 0}
 %   'forceflag': [0|1] overwrite existing output
@@ -38,30 +41,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_dwi(participant_id,session_i
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 06/11/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/18/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 07/09/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 07/14/2026 by Don Hagler
-% Prev Mod: 08/04/2026 by Don Hagler
-% Prev Mod: 08/05/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/29/2026 by Don Hagler
-% Prev Mod: 10/01/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 10/08/2026 by Don Hagler
-% Prev Mod: 10/09/2026 by Don Hagler
-% Prev Mod: 10/21/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 11/30/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -123,6 +104,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   ...
     'min_ndirs',10,[2,1000],...
     'cleanup_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'verbose',false,[false true],...
     'forceflag',false,[false true],...
   });
@@ -130,6 +112,10 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   parms.outdir  = sprintf('%s/%s/%s/dwi',...
     parms.output_rootdir,parms.participant_id,parms.session_id);
   parms.tmpdir  = sprintf('%s/autoQC',parms.outdir);
+  if ~isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/%s_%s_%s/autoQC',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename);
+  end
   parms.outstem = sprintf('%s_%s',parms.participant_id,parms.session_id);
 return;
 
@@ -203,6 +189,8 @@ function [parms,procflag] = check_output(parms)
   end
 
   if procflag
+    % outdir too, as the tmpdir may be elsewhere (tmp_rootdir)
+    mmil_mkdir(parms.outdir);
     mmil_mkdir(parms.tmpdir);
   end
 return;

@@ -1,10 +1,15 @@
 function [censor_info,censor_data,err_vol_norm] = autoqc_dMRI_censor_info(fit,err,varargin)
 %function [censor_info,censor_data,err_vol_norm] = autoqc_dMRI_censor_info(fit,err,[options])
 %
+% Output:
+%   censor_info: struct containing censoring metrics
+%   censor_data: struct containing slice x frame error matrices
+%   err_vol_norm: 4D normalized error volume
+%     computed only if requested as an output
+%
 % Created:  10/04/22 by Don Hagler
-% Prev Mod: 10/11/22 by Don Hagler
-% Prev Mod: 11/01/22 by Don Hagler
-% Last Mod: 01/30/23 by Don Hagler
+% Prev Mod: 01/30/23 by Don Hagler
+% Last Mod: 12/02/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -28,6 +33,10 @@ parms = mmil_args2parms(varargin,{...
 });  
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% the 4D normalized error volumes are full copies of the data
+%   needed only for err_vol_norm, so build them only if it is requested
+vol_flag = (nargout > 2);
 
 % erode brain mask
 if parms.erode_nvoxels>0
@@ -107,7 +116,7 @@ end
 
 % normalize by b-value
 rms_err_mat_norm_bval = rms_err_mat;
-err_vol_norm_bval = err_vol;
+if vol_flag, err_vol_norm_bval = err_vol; end
 if parms.norm_bvals_flag
   % calculate median error within b-values
   med_err_bval = zeros(1,nbvals);
@@ -117,7 +126,9 @@ if parms.norm_bvals_flag
     med_err_bval(b) = median(tmp_err(tmp_err>0));
     % normalize by median error for each b-value
     rms_err_mat_norm_bval(:,i_b) = rms_err_mat(:,i_b) / med_err_bval(b);
-    err_vol_norm_bval(:,:,:,i_b) = err_vol(:,:,:,i_b) / med_err_bval(b);
+    if vol_flag
+      err_vol_norm_bval(:,:,:,i_b) = err_vol(:,:,:,i_b) / med_err_bval(b);
+    end
   end
 elseif ~parms.norm_slices_flag
   % calculate median error across non-zero b-values
@@ -125,9 +136,11 @@ elseif ~parms.norm_slices_flag
   tmp_err = median(rms_err_mat(:,i_b),2);
   med_err_bval = median(tmp_err(tmp_err>0));
   rms_err_mat_norm_bval(:,i_b) = rms_err_mat(:,i_b) / med_err_bval;
-  err_vol_norm_bval(:,:,:,i_b) = err_vol(:,:,:,i_b) / med_err_bval;
   rms_err_mat_norm_bval(:,fit.i_b0) = 0;
-  err_vol_norm_bval(:,:,:,fit.i_b0) = 0;
+  if vol_flag
+    err_vol_norm_bval(:,:,:,i_b) = err_vol(:,:,:,i_b) / med_err_bval;
+    err_vol_norm_bval(:,:,:,fit.i_b0) = 0;
+  end
 end
 
 % normalize by slice
@@ -145,22 +158,23 @@ if parms.norm_slices_flag
   end
 
   % normalize err vol by median error by slice
-  err_vol_norm_bval_slice = err_vol_norm_bval;
-  tmp_err = med_err_bval_slice;
-  tmp_err(tmp_err==0) = median(med_err_bval_slice);
-  tmp_vol = repmat(reshape(tmp_err,[1,1,nz]),[nx,ny,1,nf]);
-  err_vol_norm_bval_slice = err_vol_norm_bval ./ tmp_vol;
-  if ~parms.norm_bvals_flag
-    err_vol_norm_bval_slice(:,:,:,fit.i_b0) = 0;
+  if vol_flag
+    tmp_err = med_err_bval_slice;
+    tmp_err(tmp_err==0) = median(med_err_bval_slice);
+    tmp_vol = repmat(reshape(tmp_err,[1,1,nz]),[nx,ny,1,nf]);
+    err_vol_norm_bval_slice = err_vol_norm_bval ./ tmp_vol;
+    if ~parms.norm_bvals_flag
+      err_vol_norm_bval_slice(:,:,:,fit.i_b0) = 0;
+    end
+    err_vol_norm = err_vol_norm_bval_slice;
   end
 
   % set final censor error
   censor_err = rms_err_mat_norm_bval_slice;
-  err_vol_norm = err_vol_norm_bval_slice;
 else
   % set final censor error
   censor_err = rms_err_mat_norm_bval;
-  err_vol_norm = err_vol_norm_bval;
+  if vol_flag, err_vol_norm = err_vol_norm_bval; end
 end
 
 % set censor_thresh

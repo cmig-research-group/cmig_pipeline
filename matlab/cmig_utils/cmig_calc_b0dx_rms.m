@@ -3,6 +3,11 @@ function [b0_rms,b0_rms_vals,fnames_B0dx,errmsg] = cmig_calc_b0dx_rms(proc_rootd
 %
 % Purpose: compute RMS of B0 unwarp displacement field(s) for a session
 %
+%   The RMS is taken after removing the mean within the brain mask (or the
+%   whole volume with no mask): the uniform part of the field is not
+%   identified, since it trades against the translation along phase-encode
+%   that the field estimation fits with it, so the RMS is the in-brain SD
+%
 %   Averages the RMS of every B0dx.nii.gz file found for the given
 %   acq_type in {proc_rootdir}/{participant_id}/{session_id}/fmap;
 %   there is no BIDS-native equivalent of source's DICOM-era SessInfo
@@ -36,16 +41,16 @@ function [b0_rms,b0_rms_vals,fnames_B0dx,errmsg] = cmig_calc_b0dx_rms(proc_rootd
 %     {default = 0}
 %
 % Output:
-%   b0_rms: mean RMS of the B0 displacement field(s) in mm; NaN if no B0dx
+%   b0_rms: mean RMS of the B0 displacement field(s) in mm, each after
+%     removing its mean within the mask; NaN if no B0dx
 %     file was found, none could be read, or the brain mask was empty
 %   b0_rms_vals: vector of per-pair RMS values, one per B0dx file
 %   fnames_B0dx: cell array of B0dx file names, matching b0_rms_vals
 %   errmsg: messages of B0dx files that could not be read (empty if none)
 %
 % Created:  07/10/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 08/05/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 11/28/2026 by Don Hagler
 %
 
 b0_rms = NaN; b0_rms_vals = []; fnames_B0dx = {}; errmsg = [];
@@ -69,7 +74,8 @@ for k=1:length(dlist)
   fnames_B0dx{k} = sprintf('%s/%s',fmap_dir,dlist(k).name);
 end
 
-fname_out = sprintf('%s/%s_B0dx_RMS.mat',tmpdir,acq_type);
+% the name marks the mean-removed value, so a kept older cache is not read
+fname_out = sprintf('%s/%s_B0dx_RMS_demean.mat',tmpdir,acq_type);
 if ~exist(fname_out,'file') || parms.forceflag
   if parms.verbose
     fprintf('%s: computing RMS of B0 displacement field...\n',mfilename);
@@ -112,14 +118,15 @@ if ~exist(fname_out,'file') || parms.forceflag
     if isempty(vol), continue; end
     if ndims(vol) > 3, vol = vol(:,:,:,1); end
     if isempty(mask)
-      b0_rms_vals(k) = rms(vol(:));
+      b0_rms_vals(k) = rms(vol(:) - mean(vol(:)));
     else
       if ~isequal(size(mask),size(vol))
         error('%s: brain mask %s ([%s]) does not match B0dx %s ([%s])',...
           mfilename,parms.fname_mask,strtrim(sprintf('%d ',size(mask))),...
           dlist(k).name,strtrim(sprintf('%d ',size(vol))));
       end
-      b0_rms_vals(k) = rms(vol(mask));
+      vals = vol(mask);
+      b0_rms_vals(k) = rms(vals - mean(vals));
     end
   end
   tmp_vals = b0_rms_vals(~isnan(b0_rms_vals));

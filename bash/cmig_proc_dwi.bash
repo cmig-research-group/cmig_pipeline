@@ -12,7 +12,8 @@
 # Prev mod: 11/06/2026 by Don Hagler
 # Prev mod: 11/11/2026 by Don Hagler
 # Prev mod: 11/12/2026 by Don Hagler
-# Last mod: 11/13/2026 by Don Hagler
+# Prev mod: 11/13/2026 by Don Hagler
+# Last mod: 11/30/2026 by Don Hagler
 #
 # Renamed from ABCD_HBCD_DWI_processing.bash (abcd_preproc 81210b9)
 
@@ -871,88 +872,93 @@ then
         
 fi
 
-if [ ${useT1} -eq 1 ]
-#if [ ${study} == "abcd" ]
+# GRADIENT NONLINEARITY FIELD, made whichever structural image is used: TORTOISEProcess
+# --grad_nonlin names field_inv.nii; its reference is the b=0, b0_lowres.nii
+if [ ${useT1} -eq 1 ] || [ -n "${gw_coeffs_file}${gw_field_full}${gw_field_L_file}" ]
 then
-    echo "ABCD/HBCD MESSAGE: performing T1 to T2 conversion initial steps"
     mkdir -p ${proc_dir}/docker
     mkdir -p ${proc_dir}/docker/INPUTS
     mkdir -p ${proc_dir}/docker/OUTPUTS
     
     my_RUN "SelectBestB0 ${up_nifti} ${up_bvals} ${proc_dir}/docker/INPUTS/b0_lowres.nii"
+fi
+
+current_gradwarp_field=""
+if [ ! -z "${gw_coeffs_file}"  ]
+then
+    gradnonlin_parameter="${gradnonlin_parameter} --gradnonlin_coeff_file ${gw_coeffs_file}"
+
+    echo "Creating gradient nonlinearity displacement field..."
+    my_RUN "CreateNonlinearityDisplacementMap ${gw_coeffs_file}  ${proc_dir}/docker/INPUTS/b0_lowres.nii  ${proc_dir}/field_inv.nii  ${isocenter}"
+    current_gradwarp_field_inv=${proc_dir}/field_inv.nii    
+
+else
+    if [ ! -z "${gw_field_full}"  ]
+    then
+        current_gradwarp_field_inv=${gw_field_full}                            
+    else
+        if [ ! -z "${gw_field_L_file}"  ]
+        then
+            echo "Creating gradient nonlinearity displacement field..."
+            echo "ABCD MESSAGE:  CONVERTING THE FREESURFER FIELDS TO TORTOISE FIELDS"
+            my_RUN "mri_convert ${gw_field_L_file}  ${proc_dir}/field_L.nii"
+            my_RUN "mri_convert ${gw_field_P_file}  ${proc_dir}/field_P.nii"
+            my_RUN "mri_convert ${gw_field_H_file}  ${proc_dir}/field_H.nii"
+
+            my_RUN "CreateDisplacementField 3 0 ${proc_dir}/field_L.nii ${proc_dir}/field_P.nii ${proc_dir}/field_H.nii ${proc_dir}/field_inv.nii"
+            current_gradwarp_field_inv=${proc_dir}/field_inv.nii
+        fi
+    fi
+fi    
+if [ !  -z "${current_gradwarp_field_inv}"  ]   
+then
+    temp_ge_field=${proc_dir}/`basename ${current_gradwarp_field_inv} .nii`_ge.nii
+    cp ${current_gradwarp_field_inv} ${temp_ge_field} || fail "copying the gradwarp field ${current_gradwarp_field_inv}"
+
+    if [ ${isocenter} -eq 1 ]
+    then      
+        echo "Setting gradient nonlinearity field to isocenter"  
+        my_RUN "SetFieldToIsocenter ${temp_ge_field} ${proc_dir}/docker/INPUTS/b0_lowres.nii ${temp_ge_field}"
+        if [[ "${gw_mode}" == *"2d"* ]]
+        then 
+            echo "Setting gradient nonlinearity field to 2D"  
+            my_RUN "ZeroFieldDims ${temp_ge_field} 2 ${temp_ge_field}"
+        fi    
+
+        if [[ "${gw_mode}" == *"1d"* ]]
+        then 
+            echo "Setting gradient nonlinearity field to 1D"  
+            my_RUN "ZeroFieldDims ${temp_ge_field} 0,1 ${temp_ge_field}"
+        fi       
+    else
+        if [[ "${gw_mode}" == *"2d"* ]]
+        then 
+            echo "Setting gradient nonlinearity field to 2D"  
+            my_RUN "ZeroFieldDims ${temp_ge_field} 2 ${temp_ge_field}"
+        fi    
+        if [[ "${gw_mode}" == *"1d"* ]]
+        then 
+            echo "Setting gradient nonlinearity field to 1D"  
+            my_RUN "ZeroFieldDims ${temp_ge_field} 0,1 ${temp_ge_field}"
+        fi          
+    fi   
+    current_gradwarp_field_inv=${temp_ge_field}
+fi
+
+if [ ${useT1} -eq 1 ]
+#if [ ${study} == "abcd" ]
+then
+    echo "ABCD/HBCD MESSAGE: performing T1 to T2 conversion initial steps"
     cp ${T1W_structural}  ${proc_dir}/docker/INPUTS/T1.nii.gz || fail "copying the T1w into ${proc_dir}/docker/INPUTS"
     cp ${proc_dir}/${t1_stem}_T1w_reoriented_brain.nii.gz ${proc_dir}/docker/INPUTS/T1_brain.nii.gz || fail "copying the T1w brain into ${proc_dir}/docker/INPUTS"
-    
-    #handle gradient nonlinearities
-    
-    current_gradwarp_field=""
-    if [ ! -z "${gw_coeffs_file}"  ]
-    then
-        gradnonlin_parameter="${gradnonlin_parameter} --gradnonlin_coeff_file ${gw_coeffs_file}"
-        
-        echo "Creating gradient nonlinearity displacement field..."
-        my_RUN "CreateNonlinearityDisplacementMap ${gw_coeffs_file}  ${proc_dir}/docker/INPUTS/b0_lowres.nii  ${proc_dir}/field_inv.nii  ${isocenter}"
-        current_gradwarp_field_inv=${proc_dir}/field_inv.nii    
-                
-    else
-        if [ ! -z "${gw_field_full}"  ]
-        then
-            current_gradwarp_field_inv=${gw_field_full}                            
-        else
-	        if [ ! -z "${gw_field_L_file}"  ]
-	        then	    
-	            echo "Creating gradient nonlinearity displacement field..."
-		        echo "ABCD MESSAGE:  CONVERTING THE FREESURFER FIELDS TO TORTOISE FIELDS"
-        		my_RUN "mri_convert ${gw_field_L_file}  ${proc_dir}/field_L.nii"
-	        	my_RUN "mri_convert ${gw_field_P_file}  ${proc_dir}/field_P.nii"
-		        my_RUN "mri_convert ${gw_field_H_file}  ${proc_dir}/field_H.nii"     
-			            
-        		my_RUN "CreateDisplacementField 3 0 ${proc_dir}/field_L.nii ${proc_dir}/field_P.nii ${proc_dir}/field_H.nii ${proc_dir}/field_inv.nii"
-        		current_gradwarp_field_inv=${proc_dir}/field_inv.nii						  		        		                  
-	        fi
-        fi
-    fi    
-    if [ !  -z "${current_gradwarp_field_inv}"  ]   
-    then
-        temp_ge_field=${proc_dir}/`basename ${current_gradwarp_field_inv} .nii`_ge.nii
-        cp ${current_gradwarp_field_inv} ${temp_ge_field} || fail "copying the gradwarp field ${current_gradwarp_field_inv}"
-            
-        if [ ${isocenter} -eq 1 ]
-        then      
-            echo "Setting gradient nonlinearity field to isocenter"  
-            my_RUN "SetFieldToIsocenter ${temp_ge_field} ${proc_dir}/docker/INPUTS/b0_lowres.nii ${temp_ge_field}"
-            if [[ "${gw_mode}" == *"2d"* ]]
-            then 
-                echo "Setting gradient nonlinearity field to 2D"  
-                my_RUN "ZeroFieldDims ${temp_ge_field} 2 ${temp_ge_field}"
-            fi    
-            
-            if [[ "${gw_mode}" == *"1d"* ]]
-            then 
-                echo "Setting gradient nonlinearity field to 1D"  
-                my_RUN "ZeroFieldDims ${temp_ge_field} 0,1 ${temp_ge_field}"
-            fi       
-        else
-            if [[ "${gw_mode}" == *"2d"* ]]
-            then 
-                echo "Setting gradient nonlinearity field to 2D"  
-                my_RUN "ZeroFieldDims ${temp_ge_field} 2 ${temp_ge_field}"
-            fi    
-            if [[ "${gw_mode}" == *"1d"* ]]
-            then 
-                echo "Setting gradient nonlinearity field to 1D"  
-                my_RUN "ZeroFieldDims ${temp_ge_field} 0,1 ${temp_ge_field}"
-            fi          
-        fi   
-        current_gradwarp_field_inv=${temp_ge_field}
-    fi
-    
+
     echo "ABCD/HBCD MESSAGE:  RIGIDLY REGISTERING THE B0 IMAGE TO T1W IMAGE"
     # epi_reg starts from b=0 -> raw T1w (headers, same scanner frame) then raw T1w -> sMRI T1w
     # (rigid FLIRT), not from its own search, which can settle on a wrong fit
-    t1_run=`basename ${T1W_smri} | grep -o '_run-[0-9]*_'`
-    raw_t1w=`ls ${curr_subj_folder}/anat/sub-${subj_id}_ses-${ses_id}*${t1_run}T1w.nii* 2>/dev/null`
-    [ `echo ${raw_t1w} | wc -w` -eq 1 ] || fail "need one raw T1w${t1_run}in ${curr_subj_folder}/anat to initialise epi_reg, found: ${raw_t1w:-none}"
+    # the raw T1w with all the sMRI T1w's entities (rec-norm or not, run), without its desc-preproc
+    raw_stem=`echo ${t1_stem} | sed 's/_desc-preproc$//'`
+    raw_t1w=`ls ${curr_subj_folder}/anat/${raw_stem}_T1w.nii* 2>/dev/null`
+    [ `echo ${raw_t1w} | wc -w` -eq 1 ] || fail "need one raw ${raw_stem}_T1w in ${curr_subj_folder}/anat to initialise epi_reg, found: ${raw_t1w:-none}"
     reg_dir=${proc_dir}/docker/INPUTS
     my_RUN "flirt -in ${reg_dir}/b0_lowres.nii -ref ${raw_t1w} -usesqform -applyxfm -omat ${reg_dir}/b0_to_rawT1.mat -out ${reg_dir}/b0_on_rawT1.nii.gz"
     my_RUN "flirt -in ${raw_t1w} -ref ${reg_dir}/T1.nii.gz -usesqform -applyxfm -omat ${reg_dir}/rawT1_hdr.mat -out ${reg_dir}/rawT1_hdr.nii.gz"
