@@ -11,7 +11,9 @@ Public function
 compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                     sublist=None, seslist=None, id_events_file=None,
                     series_outdir=None, tables='all', forceflag=False,
-                    verbose=True)
+                    verbose=True, nprocs=8, spill=True, spill_dir=None,
+                    spill_compress=True, spill_min_free=SPILL_MIN_FREE,
+                    stall_timeout=30)
 
   With id_events_file, an id_events release csv, only the visits it lists
   (its participant_id and session_id columns) are compiled. The csv may
@@ -110,6 +112,23 @@ compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
   session while the compile runs) is skipped with a warning and listed in
   the report; the other read errors stop the compile.
 
+  The sessions are read by nprocs worker processes (default 8; 1 reads
+  them in this process), each listing, reading and routing one session at
+  a time; their results are taken in session order, so the tables and the
+  report do not depend on nprocs. When no session finishes in
+  stall_timeout minutes (default 30; a hung NFS read, a worker killed),
+  the sessions waited on are printed and the process exits at once with
+  status 1 (os._exit: a worker in an uninterruptible read cannot be
+  joined), before any table is written.
+
+  With spill (default), each table's values are appended, as they are
+  read, to a file of its own in a new directory under spill_dir (default
+  $SCRATCHROOT; none: an error), zlib-compressed with spill_compress
+  (default), and each table is then assembled alone, so the memory needed
+  grows with the largest table rather than with the number of visits; the
+  spill directory is removed at the end. spill_dir must have spill_min_free
+  GB free at the start. spill=False keeps every table in memory.
+
   Returns (written, errcode, errmsg), where written maps each table name to
   its output path.
 
@@ -124,16 +143,27 @@ Prev mod: 11/13/2026 by Don Hagler
 Prev mod: 11/15/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
 Prev mod: 11/21/2026 by Don Hagler
-Last mod: 12/02/2026 by Don Hagler
+Prev mod: 12/02/2026 by Don Hagler
+Last mod: 12/09/2026 by Don Hagler
 """
 from __future__ import print_function
 import argparse
+import collections
 import csv
 import glob
 import json
+import multiprocessing
 import os
+import pickle
 import re
+import resource
+import shutil
+import signal
+import struct
 import sys
+import tempfile
+import time
+import zlib
 
 SCRIPTNAME = os.path.basename(__file__)
 
@@ -148,10 +178,22 @@ REPORT_NAME = 'compile_tabdat_report.txt'
 TABLE_CHOICES = ['all', 'session', 'series']
 NA = 'n/a'
 EMPTY = ('', NA)
+# the spill: GB free in spill_dir at the start; a table's buffer and all
+#   buffers written out at these sizes (bytes in memory, estimated)
+SPILL_MIN_FREE = 50
+SPILL_TABLE_BYTES = 4 * 1024 ** 2
+SPILL_TOTAL_BYTES = 256 * 1024 ** 2
+SPILL_PROTOCOL = 4
+SPILL_FRAME = struct.Struct('<Q')
+# a progress line every this many sessions
+PROGRESS_EVERY = 500
+# sessions submitted ahead of the one being taken, per reader process
+READ_AHEAD = 4
 
 def _msg(verbose, text):
     if verbose:
         print('{}: {}'.format(SCRIPTNAME, text))
+        sys.stdout.flush()
 
 
 def load_release_tables(phenotype_dir):
@@ -303,19 +345,15 @@ class VisitColFilter(object):
         return kept
 
 
-def find_session_files(rootdir, sublist=None, seslist=None, visits=None,
-                       left_out=None):
-    """Every tabulated TSV of every session under rootdir.
+def find_sessions(rootdir, sublist=None, seslist=None, visits=None,
+                  left_out=None):
+    """(participant_id, session_id, sesdir) of every session under rootdir.
 
     With visits, a set of (participant_id, session_id), a session not in it
     is skipped and appended to left_out as (participant_id, session_id,
     rootdir).
-
-    A task's _behavioral.tsv may be in func/ (runs with a scan) and beh/
-    (without); the func/ one is the session's, the beh/ one only when there
-    is no func/ one, so the two never meet in one row.
     """
-    files = []
+    sessions = []
     for sesdir in sorted(glob.glob(os.path.join(rootdir, 'sub-*', 'ses-*'))):
         pid = os.path.basename(os.path.dirname(sesdir))
         sid = os.path.basename(sesdir)
@@ -327,20 +365,41 @@ def find_session_files(rootdir, sublist=None, seslist=None, visits=None,
             if left_out is not None:
                 left_out.append((pid, sid, rootdir))
             continue
-        fnames = sorted(glob.glob(os.path.join(sesdir, '*.tsv')) +
-                        glob.glob(os.path.join(sesdir, '*', '*.tsv')))
-        func_behav = set(os.path.basename(f) for f in fnames
-                         if f.endswith(BEHAV_SUFFIX) and
-                         os.path.basename(os.path.dirname(f)) == 'func')
-        for fname in fnames:
-            base = os.path.basename(fname)
-            if base.endswith(SKIP_SUFFIXES):
-                continue
-            if (base.endswith(BEHAV_SUFFIX) and base in func_behav and
-                    os.path.basename(os.path.dirname(fname)) == 'beh'):
-                continue
-            files.append((pid, sid, fname))
+        sessions.append((pid, sid, sesdir))
+    return sessions
+
+
+def session_files(sesdir):
+    """Every tabulated TSV of a session.
+
+    A task's _behavioral.tsv may be in func/ (runs with a scan) and beh/
+    (without); the func/ one is the session's, the beh/ one only when there
+    is no func/ one, so the two never meet in one row.
+    """
+    files = []
+    fnames = sorted(glob.glob(os.path.join(sesdir, '*.tsv')) +
+                    glob.glob(os.path.join(sesdir, '*', '*.tsv')))
+    func_behav = set(os.path.basename(f) for f in fnames
+                     if f.endswith(BEHAV_SUFFIX) and
+                     os.path.basename(os.path.dirname(f)) == 'func')
+    for fname in fnames:
+        base = os.path.basename(fname)
+        if base.endswith(SKIP_SUFFIXES):
+            continue
+        if (base.endswith(BEHAV_SUFFIX) and base in func_behav and
+                os.path.basename(os.path.dirname(fname)) == 'beh'):
+            continue
+        files.append(fname)
     return files
+
+
+def find_session_files(rootdir, sublist=None, seslist=None, visits=None,
+                       left_out=None):
+    """(participant_id, session_id, fname) of every tabulated TSV of every
+    session under rootdir (find_sessions, session_files)."""
+    return [(pid, sid, fname) for pid, sid, sesdir in
+            find_sessions(rootdir, sublist, seslist, visits, left_out)
+            for fname in session_files(sesdir)]
 
 
 def read_tsv(fname):
@@ -441,14 +500,17 @@ def review_table(fname, cols):
 
 
 def longest_table(col, tables):
-    """The longest of tables that col begins with, then '_', or None.
+    """The longest of tables (a set) that col begins with, then '_', or None.
 
-    tables is sorted longest first. '_' covers both a component, as in
-    <table>__<roi>__lh_mean, and a table-level suffix, as in <table>_mean.
+    '_' covers both a component, as in <table>__<roi>__lh_mean, and a
+    table-level suffix, as in <table>_mean. Each prefix of col ending before
+    a '_' is looked up, longest first.
     """
-    for table in tables:
-        if col.startswith(table + '_'):
-            return table
+    i = col.rfind('_')
+    while i > 0:
+        if col[:i] in tables:
+            return col[:i]
+        i = col.rfind('_', 0, i)
     return None
 
 
@@ -465,6 +527,8 @@ class Router(object):
         self.tab2cols = tab2cols
         self.release = set(tab2cols) | set(NEW_TABLES)
         self.new = set()
+        self._all = None     # release | new, remade when new grows
+        self._nnew = -1
 
     def split(self, cols):
         """{col: table} for the listed columns, and the unlisted ones."""
@@ -478,24 +542,27 @@ class Router(object):
                 rest.append(col)
         return placed, rest
 
-    def note_file(self, rest):
-        """Make a new table from the shared prefix of a file's unlisted
-        columns that begin with no release table name."""
-        tables = sorted(self.release, key=len, reverse=True)
+    def new_table(self, rest):
+        """A new table from the shared prefix of a file's unlisted columns
+        that begin with no release table name, or None."""
         orphans = [c for c in rest
-                   if longest_table(table_col(c), tables) is None]
+                   if longest_table(table_col(c), self.release) is None]
         if orphans:
-            table = shared_prefix_table(orphans)
-            if table:
-                self.new.add(table)
+            return shared_prefix_table(orphans)
+        return None
+
+    def note_file(self, rest):
+        """Make a new table (new_table) from a file's unlisted columns."""
+        table = self.new_table(rest)
+        if table:
+            self.new.add(table)
 
     def vaguer(self, table, cols):
         """True when table is vaguer than the release table one of cols
         begins with, as the shared prefix of a file mixing families is, e.g.
         mr_y_qc__raw for mr_y_qc__raw__dmri__fm__* and __fmri__fm__*."""
-        tables = sorted(self.release, key=len, reverse=True)
         for col in cols:
-            rel = longest_table(table_col(col), tables)
+            rel = longest_table(table_col(col), self.release)
             if rel is not None and not (table == rel or
                                         table.startswith(rel + '__')):
                 return True
@@ -509,18 +576,21 @@ class Router(object):
         for other in self.release | self.new:
             if other == table or not table.startswith(other + '__'):
                 continue
-            cols = self.tab2cols.get(other, []) + table_cols.get(other, [])
+            cols = list(self.tab2cols.get(other, [])) + \
+                list(table_cols.get(other, []))
             if any(table_col(c).startswith(table + '_') for c in cols):
                 return True
         return False
 
     def place(self, col):
-        tables = sorted(self.release | self.new, key=len, reverse=True)
-        return longest_table(table_col(col), tables)
+        if self._all is None or self._nnew != len(self.new):
+            self._all = self.release | self.new
+            self._nnew = len(self.new)
+        return longest_table(table_col(col), self._all)
 
 
 class Tables(object):
-    """Rows of each table, keyed on the table's key columns."""
+    """Rows of each table, keyed on the table's key columns, in memory."""
 
     def __init__(self):
         self.rows = {}        # table -> {key tuple: {col: value}}
@@ -543,11 +613,381 @@ class Tables(object):
             elif val not in EMPTY and val != old:
                 self.conflicts.append((table, key, col, old, val, fname))
 
+    def names(self):
+        return set(self.rows)
+
+    def assemble(self, table):
+        """(rows, present columns, None, conflicts as ((n, i), conflict))."""
+        conflicts = [((n, 0), c) for n, c in enumerate(self.conflicts)
+                     if c[0] == table]
+        return self.rows[table], set(self.cols[table]), None, conflicts
+
+    def close(self):
+        pass
+
+
+class SpillError(Exception):
+    pass
+
+
+def spill_write(path, records, compress):
+    """Append a list of records to a spill file, as one frame (its length,
+    then the pickled, optionally zlib-compressed list); return the bytes
+    written. Raises SpillError."""
+    data = pickle.dumps(records, SPILL_PROTOCOL)
+    if compress:
+        data = zlib.compress(data, 1)
+    try:
+        with open(path, 'ab') as fid:
+            fid.write(SPILL_FRAME.pack(len(data)))
+            fid.write(data)
+    except (IOError, OSError) as e:
+        raise SpillError('spill write failed: {}: {}'.format(path, e))
+    return SPILL_FRAME.size + len(data)
+
+
+def spill_read(path, compress):
+    """The records of a spill file, in the order written."""
+    if not os.path.exists(path):
+        return
+    with open(path, 'rb') as fid:
+        while True:
+            head = fid.read(SPILL_FRAME.size)
+            if not head:
+                break
+            n = SPILL_FRAME.unpack(head)[0] \
+                if len(head) == SPILL_FRAME.size else -1
+            data = fid.read(n) if n >= 0 else b''
+            if n < 0 or len(data) != n:
+                raise SpillError('spill file truncated: {}'.format(path))
+            if compress:
+                data = zlib.decompress(data)
+            for rec in pickle.loads(data):
+                yield rec
+
+
+class SpillBuffers(object):
+    """Records buffered per file and appended to <dirname>/<name> when a
+    file's buffer passes SPILL_TABLE_BYTES or all of them SPILL_TOTAL_BYTES
+    (sizes estimated), one file open at a time."""
+
+    def __init__(self, dirname, compress):
+        self.dirname = dirname
+        self.compress = compress
+        self.buf = {}         # name -> [record, ...]
+        self.size = {}        # name -> bytes buffered
+        self.total = 0
+        self.nbytes = 0       # bytes written
+        self.nfiles = 0
+
+    def path(self, name):
+        return os.path.join(self.dirname, name)
+
+    def append(self, name, record, size):
+        buf = self.buf.get(name)
+        if buf is None:
+            buf = self.buf[name] = []
+            self.size[name] = 0
+            self.nfiles += 1
+        buf.append(record)
+        self.size[name] += size
+        self.total += size
+        if self.size[name] > SPILL_TABLE_BYTES:
+            self.flush(name)
+        elif self.total > SPILL_TOTAL_BYTES:
+            self.flush()
+
+    def flush(self, name=None):
+        for n in ([name] if name is not None else list(self.buf)):
+            if self.buf.get(n):
+                self.nbytes += spill_write(self.path(n), self.buf[n],
+                                           self.compress)
+                self.total -= self.size[n]
+                self.buf[n] = []
+                self.size[n] = 0
+
+    def read(self, name):
+        self.flush(name)
+        return spill_read(self.path(name), self.compress)
+
+
+class SpillTables(object):
+    """Rows of each table, spilled to disk as they are added: per table a
+    file of (n, key, fname, column set id, values) records, n the add's
+    place in the order of every add, then each table assembled alone, as
+    Tables.add would have made it."""
+
+    def __init__(self, dirname, compress):
+        self.files = SpillBuffers(dirname, compress)
+        self.index = {}       # table -> its file name
+        self.colsets = {}     # table -> {column tuple: id}
+        self.colset_list = {} # table -> [column tuple, ...]
+        self.seq = 0
+
+    def add(self, table, key, values, fname):
+        name = self.index.get(table)
+        if name is None:
+            name = self.index[table] = '{}.pkl'.format(len(self.index))
+            self.colsets[table] = {}
+            self.colset_list[table] = []
+        cols = tuple(values)
+        cs = self.colsets[table].get(cols)
+        if cs is None:
+            cs = self.colsets[table][cols] = len(self.colset_list[table])
+            self.colset_list[table].append(cols)
+        vals = tuple(values.values())
+        # in memory: a str object 49 bytes + its length, a tuple slot 8
+        size = 160 + sum(len(v) + 57 for v in vals)
+        self.files.append(name, (self.seq, key, fname, cs, vals), size)
+        self.seq += 1
+
+    def names(self):
+        return set(self.index)
+
+    def assemble(self, table):
+        """(rows, present columns, column index, conflicts as ((n, i),
+        conflict)): rows {key: [value or None per column]}, replaying
+        Tables.add."""
+        colidx = {}
+        csidx = []
+        for cols in self.colset_list[table]:
+            for c in cols:
+                if c not in colidx:
+                    colidx[c] = len(colidx)
+            csidx.append([colidx[c] for c in cols])
+        ncols = len(colidx)
+        names = list(colidx)
+        rows = {}
+        conflicts = []
+        for seq, key, fname, cs, vals in self.files.read(self.index[table]):
+            row = rows.get(key)
+            if row is None:
+                row = rows[key] = [None] * ncols
+            for i, (ci, val) in enumerate(zip(csidx[cs], vals)):
+                old = row[ci]
+                if old is None or old in EMPTY:
+                    row[ci] = val
+                elif val not in EMPTY and val != old:
+                    conflicts.append(((seq, i), (table, key, names[ci], old,
+                                                 val, fname)))
+        return rows, set(colidx), colidx, conflicts
+
+    def close(self):
+        self.files.flush()
+
+
+class Deferred(object):
+    """The unlisted columns' values, (key, {col: value}, fname, candidate
+    table), in the order read, in memory."""
+
+    def __init__(self):
+        self.items = []
+
+    def add(self, key, values, fname, cand):
+        self.items.append((key, values, fname, cand))
+
+    def free_cols(self):
+        """The columns of the values with no candidate table."""
+        for key, values, fname, cand in self.items:
+            if cand is None:
+                for col in values:
+                    yield col
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+class SpillDeferred(object):
+    """Deferred, spilled to <dirname>/deferred.pkl; in memory only the
+    distinct columns of the values with no candidate table."""
+
+    NAME = 'deferred.pkl'
+
+    def __init__(self, dirname, compress):
+        self.files = SpillBuffers(dirname, compress)
+        self.cols = set()
+
+    def add(self, key, values, fname, cand):
+        if cand is None:
+            self.cols.update(values)
+        vals = tuple(values.values())
+        size = 160 + sum(len(c) + len(v) + 114 for c, v in values.items())
+        self.files.append(self.NAME, (key, fname, cand, tuple(values), vals),
+                          size)
+
+    def free_cols(self):
+        return iter(self.cols)
+
+    def __iter__(self):
+        for key, fname, cand, cols, vals in self.files.read(self.NAME):
+            yield key, dict(zip(cols, vals)), fname, cand
+
+
+# the session reader's state, made in each worker process (init_reader)
+_READER = {}
+
+
+def init_reader(col2tab, tab2cols, left_vcols, worker=True):
+    """The router and visit filter of read_session; a worker leaves SIGINT
+    to its parent."""
+    if worker:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _READER['router'] = Router(col2tab, tab2cols)
+    _READER['vfilter'] = VisitColFilter(left_vcols)
+
+
+def read_session(task):
+    """List, read and route one session's files (task: (pid, sid, sesdir)),
+    with no state shared between sessions; return (events, nlisted, nfiles,
+    out), events in the order the serial compile would act on them:
+      ('a', table, key, values, fname)     a Tables.add
+      ('d', key, values, fname, candidate) a deferred value set
+      ('c', table)                         a candidate table
+      ('n', table)                         a new table (Router.note_file)
+      ('s', table, keys)                   a series or per-reviewer table
+      ('k', fname, reason)                 a file skipped
+      ('v', fname)                         a file gone when read
+      ('e', errmsg)                        an error: the compile stops
+    and out, the (VISIT_COLS column, key) pairs left out (VisitColFilter)."""
+    pid, sid, sesdir = task
+    router = _READER['router']
+    vfilter = _READER['vfilter']
+    for m in vfilter.out:
+        vfilter.out[m] = set()
+    events = []
+    ev = events.append
+    nfiles = 0
+    fnames = session_files(sesdir)
+    for fname in fnames:
+        try:
+            header, body = read_tsv(fname)
+        except FileNotFoundError:
+            # removed after it was listed, e.g. a raw QC rerun's
+            #   errors.tsv, which the module removes when all scans pass
+            ev(('v', fname))
+            continue
+        if not header or not body:
+            ev(('k', fname, 'empty'))
+            continue
+        # a _behavioral.tsv carries no ids; they come from its path
+        if fname.endswith(BEHAV_SUFFIX) and not set(KEYS) & set(header):
+            header = KEYS + header
+            body = [[pid, sid] + r for r in body]
+        if header[:2] != KEYS:
+            ev(('k', fname, 'no participant_id, session_id'))
+            continue
+        rtable, rkeys, reason = review_table(fname, header)
+        if reason:
+            ev(('k', fname, reason))
+            continue
+        nfiles += 1
+        rows = [dict(zip(header, r)) for r in body]
+        for row in rows:
+            if row.get('participant_id') != pid or \
+                    row.get('session_id') != sid:
+                ev(('e', '{} has {} {}, its path {} {}'.format(
+                    fname, row.get('participant_id'),
+                    row.get('session_id'), pid, sid)))
+                return events, len(fnames), nfiles, []
+        cols = [c for c in header if c not in KEYS]
+        if rtable:
+            ev(('s', rtable, rkeys))
+            for row in rows:
+                values = dict((c, row[c]) for c in header
+                              if c not in rkeys)
+                if SERIES_KEY in rkeys:
+                    if not vfilter.allows((pid, sid), row_column(
+                            row[SERIES_KEY], rtable)):
+                        continue
+                else:
+                    values = vfilter.values((pid, sid), values)
+                    if values is None:
+                        continue
+                ev(('a', rtable, tuple(row[k] for k in rkeys), values,
+                    fname))
+            continue
+        if SERIES_KEY in header:
+            stable = series_table(cols)
+            ev(('s', stable, KEYS + [SERIES_KEY]))
+            for row in rows:
+                if not vfilter.allows((pid, sid),
+                                      row_column(row[SERIES_KEY], stable)):
+                    continue
+                values = dict((c, row[c]) for c in cols
+                              if c != SERIES_KEY)
+                ev(('a', stable, (pid, sid, row[SERIES_KEY]), values, fname))
+            continue
+        if len(rows) > 1:
+            ev(('k', fname, '{} rows and no {} column'.format(
+                len(rows), SERIES_KEY)))
+            continue
+        placed, rest = router.split(cols)
+        # a file the release does not list at all may be a table of its
+        #   own, named for its shared prefix, e.g.
+        #   mr_y_rsfmri__corr__gpnet__trim5 rather than the release's
+        #   mr_y_rsfmri__corr__gpnet; decided once every file is read
+        if not placed and rest:
+            table = shared_prefix_table(rest)
+            if table and all(table_col(c).startswith(table + '_')
+                             for c in rest) \
+                    and not router.vaguer(table, rest):
+                ev(('c', table))
+                ev(('d', (pid, sid), dict((c, rows[0][c]) for c in rest),
+                    fname, table))
+                continue
+        by_table = {}
+        for col, table in placed.items():
+            by_table.setdefault(table, {})[col] = rows[0][col]
+        for table, values in by_table.items():
+            values = vfilter.values((pid, sid), values)
+            if values is not None:
+                ev(('a', table, (pid, sid), values, fname))
+        if rest:
+            table = router.new_table(rest)
+            if table:
+                ev(('n', table))
+            ev(('d', (pid, sid), dict((c, rows[0][c]) for c in rest), fname,
+                None))
+    out = [(m, key) for m, keys in vfilter.out.items() for key in keys]
+    return events, len(fnames), nfiles, out
+
+
+def vmhwm_gb():
+    """This process's peak resident memory, GB."""
+    try:
+        with open('/proc/self/status') as fid:
+            for line in fid:
+                if line.startswith('VmHWM:'):
+                    return float(line.split()[1]) / 1024 ** 2
+    except (IOError, OSError):
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0 ** 2
+
+
+def stall_exit(pool, sessions, timeout):
+    """No session finished in timeout minutes: print the sessions waited
+    on, kill the workers and exit at once (a worker in an uninterruptible
+    NFS read cannot be joined)."""
+    print('{}: ERROR: no session finished in {:g} min; waiting on:'.format(
+        SCRIPTNAME, timeout), file=sys.stderr)
+    for pid, sid, sesdir in sessions:
+        print('  {}'.format(sesdir), file=sys.stderr)
+    for p in getattr(pool, '_pool', []):
+        try:
+            os.kill(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(1)
+
 
 def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
                         sublist=None, seslist=None, id_events_file=None,
                         series_outdir=None, tables='all', forceflag=False,
-                        verbose=True):
+                        verbose=True, nprocs=8, spill=True, spill_dir=None,
+                        spill_compress=True, spill_min_free=SPILL_MIN_FREE,
+                        stall_timeout=30):
     """Compile per-session TSVs into one TSV per table.
 
     Parameters
@@ -577,6 +1017,20 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
         <series_outdir>/<table>.tsv).
     verbose : bool
         Print progress.
+    nprocs : int
+        Worker processes reading the sessions; 1 reads them in this process.
+    spill : bool
+        Spill each table's values to disk while reading, then assemble one
+        table at a time; False keeps every table in memory.
+    spill_dir : str, optional
+        Directory the spill directory is made in; default $SCRATCHROOT.
+    spill_compress : bool
+        zlib-compress (level 1) the spilled values.
+    spill_min_free : float
+        GB free in spill_dir needed at the start.
+    stall_timeout : float
+        Minutes with no session finished before the process exits with
+        status 1 (nprocs > 1); 0: no limit.
 
     Returns
     -------
@@ -597,6 +1051,21 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
             return written, 1, 'rootdir not found: {}'.format(rootdir)
     if not os.path.isdir(phenotype_dir):
         return written, 1, 'phenotype_dir not found: {}'.format(phenotype_dir)
+    nprocs = int(nprocs)
+    if nprocs < 1:
+        return written, 1, 'nprocs must be at least 1: {}'.format(nprocs)
+    if spill:
+        spill_dir = spill_dir or os.environ.get('SCRATCHROOT')
+        if not spill_dir:
+            return written, 1, 'no spill_dir given and SCRATCHROOT not set'
+        if not os.path.isdir(spill_dir):
+            return written, 1, 'spill_dir not found: {}'.format(spill_dir)
+        st = os.statvfs(spill_dir)
+        free = st.f_bavail * st.f_frsize / 1024.0 ** 3
+        if free < spill_min_free:
+            return written, 1, 'spill_dir {} has {:.1f} GB free, under ' \
+                'spill_min_free {:g} GB'.format(spill_dir, free,
+                                                spill_min_free)
     col2tab, tab2cols = load_release_tables(phenotype_dir)
     if not tab2cols:
         return written, 1, 'no {}*.json in {}'.format(TABLE_PREFIX,
@@ -617,10 +1086,45 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
             if vcol in left_vcols:
                 _msg(verbose, '{} visits with {} 0, their {} values left '
                      'out'.format(len(left_vcols[vcol]), vcol, vcol))
+    tmpdir = None
+    pool = None
+    try:
+        # the workers, forked before any large state
+        if nprocs > 1:
+            pool = multiprocessing.get_context('fork').Pool(
+                nprocs, init_reader, (col2tab, tab2cols, left_vcols))
+        else:
+            init_reader(col2tab, tab2cols, left_vcols, worker=False)
+        if spill:
+            tmpdir = tempfile.mkdtemp(prefix='compile_tabdat_', dir=spill_dir)
+            _msg(verbose, 'spill dir {}'.format(tmpdir))
+            tables = SpillTables(tmpdir, spill_compress)
+            deferred = SpillDeferred(tmpdir, spill_compress)
+        else:
+            tables = Tables()
+            deferred = Deferred()
+        return _compile(rootdirs, outdir, col2tab, tab2cols, sublist, seslist,
+                        id_events_file, visits, left_out, left_vcols,
+                        series_outdir, kind, forceflag, verbose, nprocs, pool,
+                        tables, deferred, stall_timeout, tmpdir)
+    except SpillError as e:
+        return written, 1, str(e)
+    finally:
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _compile(rootdirs, outdir, col2tab, tab2cols, sublist, seslist,
+             id_events_file, visits, left_out, left_vcols, series_outdir,
+             kind, forceflag, verbose, nprocs, pool, tables, deferred,
+             stall_timeout, tmpdir):
+    """compile_bids_tabdat's reading, placement and writing."""
+    written = {}
     vfilter = VisitColFilter(left_vcols)
     router = Router(col2tab, tab2cols)
-    tables = Tables()
-    deferred = []      # (key, {col: value}, fname, candidate table)
     candidates = set() # tables of their own, files no json lists
     unplaced = {}      # col -> first file
     skipped = []       # (fname, reason)
@@ -628,112 +1132,92 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
     series_tables = {} # series and per-reviewer tables -> key columns
     nfiles = 0
 
+    # the sessions of every root, read in this order
+    tasks = []
+    root_end = {}      # index of a root's last session -> rootdir
     for rootdir in rootdirs:
-        files = find_session_files(rootdir, sublist, seslist, visits,
-                                   left_out)
-        _msg(verbose, '{} tsv files under {}'.format(len(files), rootdir))
-        for pid, sid, fname in files:
+        sessions = find_sessions(rootdir, sublist, seslist, visits, left_out)
+        _msg(verbose, '{} sessions under {}'.format(len(sessions), rootdir))
+        tasks += sessions
+        if sessions:
+            root_end[len(tasks) - 1] = rootdir
+    t0 = time.time()
+    if pool is not None:
+        timeout = stall_timeout * 60 if stall_timeout and stall_timeout > 0 \
+            else None
+        # at most READ_AHEAD sessions a worker submitted and not yet taken,
+        #   so results do not pile up when this process falls behind
+        pending = collections.deque()
+        nsub = 0
+        while nsub < len(tasks) and nsub < READ_AHEAD * nprocs:
+            pending.append(pool.apply_async(read_session, (tasks[nsub],)))
+            nsub += 1
+    nlisted = 0
+    rlisted = rses = 0
+    for i in range(len(tasks)):
+        if pool is not None:
             try:
-                header, body = read_tsv(fname)
-            except FileNotFoundError:
-                # removed after it was listed, e.g. a raw QC rerun's
-                #   errors.tsv, which the module removes when all scans pass
-                vanished.append(fname)
+                res = pending.popleft().get(timeout)
+            except multiprocessing.TimeoutError:
+                if tmpdir:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+                stall_exit(pool, tasks[i:i + nprocs], stall_timeout)
+            if nsub < len(tasks):
+                pending.append(pool.apply_async(read_session,
+                                                (tasks[nsub],)))
+                nsub += 1
+        else:
+            res = read_session(tasks[i])
+        events, n_listed, n_files, out = res
+        nlisted += n_listed
+        nfiles += n_files
+        rlisted += n_listed
+        rses += 1
+        for m, key in out:
+            vfilter.out[m].add(key)
+        for e in events:
+            t = e[0]
+            if t == 'a':
+                tables.add(e[1], e[2], e[3], e[4])
+            elif t == 'd':
+                deferred.add(e[1], e[2], e[3], e[4])
+            elif t == 'c':
+                candidates.add(e[1])
+            elif t == 'n':
+                router.new.add(e[1])
+            elif t == 's':
+                series_tables[e[1]] = e[2]
+            elif t == 'k':
+                skipped.append((e[1], e[2]))
+            elif t == 'v':
+                vanished.append(e[1])
                 print('{}: WARNING: {} no longer exists, skipped'.format(
-                    SCRIPTNAME, fname))
-                continue
-            if not header or not body:
-                skipped.append((fname, 'empty'))
-                continue
-            # a _behavioral.tsv carries no ids; they come from its path
-            if fname.endswith(BEHAV_SUFFIX) and not set(KEYS) & set(header):
-                header = KEYS + header
-                body = [[pid, sid] + r for r in body]
-            if header[:2] != KEYS:
-                skipped.append((fname, 'no participant_id, session_id'))
-                continue
-            rtable, rkeys, reason = review_table(fname, header)
-            if reason:
-                skipped.append((fname, reason))
-                continue
-            nfiles += 1
-            rows = [dict(zip(header, r)) for r in body]
-            for row in rows:
-                if row.get('participant_id') != pid or \
-                        row.get('session_id') != sid:
-                    return written, 1, '{} has {} {}, its path {} {}'.format(
-                        fname, row.get('participant_id'),
-                        row.get('session_id'), pid, sid)
-            cols = [c for c in header if c not in KEYS]
-            if rtable:
-                series_tables[rtable] = rkeys
-                for row in rows:
-                    values = dict((c, row[c]) for c in header
-                                  if c not in rkeys)
-                    if SERIES_KEY in rkeys:
-                        if not vfilter.allows((pid, sid), row_column(
-                                row[SERIES_KEY], rtable)):
-                            continue
-                    else:
-                        values = vfilter.values((pid, sid), values)
-                        if values is None:
-                            continue
-                    tables.add(rtable, tuple(row[k] for k in rkeys), values,
-                               fname)
-                continue
-            if SERIES_KEY in header:
-                stable = series_table(cols)
-                series_tables[stable] = KEYS + [SERIES_KEY]
-                for row in rows:
-                    if not vfilter.allows((pid, sid),
-                                          row_column(row[SERIES_KEY], stable)):
-                        continue
-                    values = dict((c, row[c]) for c in cols
-                                  if c != SERIES_KEY)
-                    tables.add(stable, (pid, sid, row[SERIES_KEY]), values,
-                               fname)
-                continue
-            if len(rows) > 1:
-                skipped.append((fname, '{} rows and no {} column'.format(
-                    len(rows), SERIES_KEY)))
-                continue
-            placed, rest = router.split(cols)
-            # a file the release does not list at all may be a table of its
-            #   own, named for its shared prefix, e.g.
-            #   mr_y_rsfmri__corr__gpnet__trim5 rather than the release's
-            #   mr_y_rsfmri__corr__gpnet; decided once every file is read
-            if not placed and rest:
-                table = shared_prefix_table(rest)
-                if table and all(table_col(c).startswith(table + '_')
-                                 for c in rest) \
-                        and not router.vaguer(table, rest):
-                    candidates.add(table)
-                    deferred.append(((pid, sid),
-                                     dict((c, rows[0][c]) for c in rest),
-                                     fname, table))
-                    continue
-            by_table = {}
-            for col, table in placed.items():
-                by_table.setdefault(table, {})[col] = rows[0][col]
-            for table, values in by_table.items():
-                values = vfilter.values((pid, sid), values)
-                if values is not None:
-                    tables.add(table, (pid, sid), values, fname)
-            if rest:
-                router.note_file(rest)
-                deferred.append(((pid, sid),
-                                 dict((c, rows[0][c]) for c in rest), fname,
-                                 None))
+                    SCRIPTNAME, e[1]))
+            elif t == 'e':
+                return written, 1, e[1]
+        if (i + 1) % PROGRESS_EVERY == 0 or i in root_end:
+            _msg(verbose, '{}{} of {} sessions, {} tsv files listed, {} read, '
+                 '{:.1f} min, VmHWM {:.2f} GB'.format(
+                     '{}: {} sessions, {} tsv files listed; '.format(
+                         root_end[i], rses, rlisted) if i in root_end else '',
+                     i + 1, len(tasks), nlisted, nfiles,
+                     (time.time() - t0) / 60.0, vmhwm_gb()))
+            if i in root_end:
+                rlisted = rses = 0
+    if pool is not None:
+        pool.close()
+        pool.join()
+        _msg(verbose, 'reader processes: max RSS {:.2f} GB'.format(
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss /
+            1024.0 ** 2))
 
     # a candidate is a table of its own unless a table it begins with already
     #   holds columns of its family, placed from the other files
     table_cols = {}
-    for key, values, fname, cand in deferred:
-        if cand is None:
-            for col in values:
-                t = router.place(col)
-                if t is not None:
-                    table_cols.setdefault(t, []).append(col)
+    for col in deferred.free_cols():
+        t = router.place(col)
+        if t is not None:
+            table_cols.setdefault(t, set()).add(col)
     own = set(t for t in candidates if not router.blocked(t, table_cols))
     router.new |= own
 
@@ -753,6 +1237,7 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
             values = vfilter.values(key, values)
             if values is not None:
                 tables.add(table, key, values, fname)
+    tables.close()
 
     if visits is not None:
         _msg(verbose, '{} visits not in {}, left out'.format(
@@ -761,30 +1246,38 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
         if vcol in vfilter.out:
             _msg(verbose, '{} visits with {} values left out'.format(
                 len(vfilter.out[vcol]), vcol))
-    _msg(verbose, '{} files read, {} tables'.format(nfiles, len(tables.rows)))
+    names = tables.names()
+    _msg(verbose, '{} files read, {} tables'.format(nfiles, len(names)))
+    if tmpdir:
+        _msg(verbose, 'spill: {:.2f} GB in {} files, {:.1f} min'.format(
+            (tables.files.nbytes + deferred.files.nbytes) / 1024.0 ** 3,
+            tables.files.nfiles + deferred.files.nfiles,
+            (time.time() - t0) / 60.0))
     if vanished:
         print('{}: WARNING: {} files gone when read, skipped'.format(
             SCRIPTNAME, len(vanished)))
     if not series_outdir:
         series_outdir = outdir
     # the tables requested, of the kind tables names
-    wanted = sorted(t for t in tables.rows
+    wanted = sorted(t for t in names
                     if kind in ('all', 'series' if t in series_tables
                                 else 'session'))
     os.makedirs(outdir, exist_ok=True)
     if any(t in series_tables for t in wanted):
         os.makedirs(series_outdir, exist_ok=True)
     report = []
+    conflicts = []
     for table in wanted:
+        trows, present, colidx, tconf = tables.assemble(table)
+        conflicts += tconf
         tdir = series_outdir if table in series_tables else outdir
         path = os.path.join(tdir, table + '.tsv')
         keys = series_tables.get(table, KEYS)
         release = tab2cols.get(table, [])
-        present = set(tables.cols[table])
         cols = [c for c in release if c in present]
         new = sorted(c for c in present if c not in set(release))
         missing = [c for c in release if c not in present]
-        report.append((table, len(tables.rows[table]), len(cols), len(release),
+        report.append((table, len(trows), len(cols), len(release),
                        missing, new))
         if os.path.exists(path) and not forceflag:
             _msg(verbose, '{} exists, skipping (forceflag=False)'.format(path))
@@ -792,18 +1285,27 @@ def compile_bids_tabdat(rootdirs, outdir, phenotype_dir,
         with open(path, 'w') as fid:
             writer = csv.writer(fid, delimiter='\t', lineterminator='\n')
             writer.writerow(keys + cols + new)
-            for key in sorted(tables.rows[table]):
-                row = tables.rows[table][key]
-                # n/a for a column the row lacks or an empty value, since a
-                #   BIDS tsv cell is never empty
-                writer.writerow(list(key) +
-                                [row.get(c) or NA for c in cols + new])
+            # n/a for a column the row lacks or an empty value, since a
+            #   BIDS tsv cell is never empty
+            if colidx is None:
+                for key in sorted(trows):
+                    row = trows[key]
+                    writer.writerow(list(key) +
+                                    [row.get(c) or NA for c in cols + new])
+            else:
+                idx = [colidx[c] for c in cols + new]
+                for key in sorted(trows):
+                    row = trows[key]
+                    writer.writerow(list(key) + [row[j] or NA for j in idx])
         written[table] = path
+        trows = None
+    if tmpdir:
+        _msg(verbose, 'tables assembled and written, {:.1f} min, VmHWM '
+             '{:.2f} GB'.format((time.time() - t0) / 60.0, vmhwm_gb()))
 
     # the conflicts and unplaced (session-level) columns of the tables
-    #   requested
-    wanted_set = set(wanted)
-    conflicts = [c for c in tables.conflicts if c[0] in wanted_set]
+    #   requested, in the order of the adds
+    conflicts = [c for _, c in sorted(conflicts, key=lambda x: x[0])]
     if kind == 'series':
         unplaced = {}
     write_report(os.path.join(outdir, REPORT_NAME), rootdirs, nfiles, report,
@@ -922,6 +1424,28 @@ def build_parser():
                         help='Overwrite existing tables (default: 0)')
     parser.add_argument('--verbose', type=int, default=1, choices=[0, 1],
                         help='Display status messages (default: 1)')
+    parser.add_argument('--nprocs', type=int, default=8,
+                        help='Worker processes reading the sessions; 1 reads '
+                             'them in the main process (default: 8)')
+    parser.add_argument('--spill', type=int, default=1, choices=[0, 1],
+                        help='Spill each table\'s values to disk while '
+                             'reading, then assemble one table at a time; 0 '
+                             'keeps every table in memory (default: 1)')
+    parser.add_argument('--spill_dir', default=None,
+                        help='Directory the spill directory is made in, and '
+                             'removed from at the end (default: '
+                             '$SCRATCHROOT; with neither, an error)')
+    parser.add_argument('--spill_compress', type=int, default=1,
+                        choices=[0, 1],
+                        help='zlib-compress the spilled values (default: 1)')
+    parser.add_argument('--spill_min_free', type=float,
+                        default=SPILL_MIN_FREE,
+                        help='GB free in --spill_dir needed at the start '
+                             '(default: {})'.format(SPILL_MIN_FREE))
+    parser.add_argument('--stall_timeout', type=float, default=30,
+                        help='Minutes with no session read before the '
+                             'compile stops with exit status 1, with --nprocs '
+                             'over 1; 0: no limit (default: 30)')
     return parser
 
 
@@ -936,7 +1460,11 @@ def run(args):
         id_events_file=args.id_events_file,
         series_outdir=args.series_outdir, tables=args.tables,
         forceflag=bool(args.forceflag),
-        verbose=bool(args.verbose))
+        verbose=bool(args.verbose), nprocs=args.nprocs,
+        spill=bool(args.spill), spill_dir=args.spill_dir,
+        spill_compress=bool(args.spill_compress),
+        spill_min_free=args.spill_min_free,
+        stall_timeout=args.stall_timeout)
     if errcode:
         print('{}: ERROR: {}'.format(SCRIPTNAME, errmsg), file=sys.stderr)
     return errcode, errmsg

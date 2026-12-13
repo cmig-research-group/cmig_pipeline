@@ -58,8 +58,9 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_func(participant_id,session
 %   'contig_thresh': minimum number of contiguous uncensored frames required
 %     for the deconvolution; 0 disables the contiguity rule
 %     {default = 0}
-%   'min_numTRs': minimum number of TRs (before censoring) required to include
-%     a run; a run with fewer frames is left out of every analysis
+%   'min_numTRs': minimum number of TRs (after skipTRs, before censoring)
+%     required to include a run; a run with fewer frames is left out of every
+%     analysis
 %     {default = 100}
 %   'min_ntpoints': minimum number of TRs after censoring required to include
 %     a run in correlation analysis
@@ -162,8 +163,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_func(participant_id,session
 %   errmsg: error message string
 %
 % Created:  04/21/2026 by Don Hagler
-% Prev Mod: 11/22/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/12/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -347,18 +348,20 @@ if procflag
     %   handful of fields the stages in between added to parms
     dparms = refresh_deconv_parms(dparms,parms);
 
-    % run per-run deconvolution (always, for each run individually)
-    [errcode,tmp_errmsg] = run_deconv_per_run(dparms);
+    % run per-run deconvolution (always, for each run individually); a run
+    %   with too few frames after censoring is skipped with a warning
+    [errcode,tmp_errmsg,dparms.deconv_skipped] = run_deconv_per_run(dparms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
 
-    % run concatenated deconvolution (only if multiple runs)
-    [errcode,tmp_errmsg] = run_deconv_concat_runs(dparms);
+    % run concatenated deconvolution (only if multiple runs, and only if the
+    %   runs together have enough frames after censoring)
+    [errcode,tmp_errmsg,dparms.concat_flag] = run_deconv_concat_runs(dparms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
 
-    % with one run there is no concatenated pass, so its outputs are the
-    %   session's; copy them to the session stem
+    % without a concatenated fit, the one fitted run's outputs are the
+    %   session's; copy them to the session stem (n/a tabdat if none)
     [errcode,tmp_errmsg] = copy_single_run_outputs(dparms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
@@ -590,24 +593,6 @@ function [parms,errcode,errmsg] = check_input(parms)
     end
   end
 
-  % a run too short to analyze (an aborted scan) is left out before the
-  %   preprocessing, which some short runs fail (3dDespike needs 15 frames)
-  [parms,errcode,errmsg] = drop_short_runs(parms);
-  if errcode
-    fprintf('%s: ERROR: %s\n',mfilename,errmsg);
-    return;
-  end
-
-  % a run with no events file has no design, so every stimulus column would be
-  %   all zeros and 3dDeconvolve refuses the fit. Such a run is excluded from
-  %   the deconvolution and kept for the data time series and correlations
-  parms.ind_deconv_runs = find(~cellfun(@isempty,parms.fnames_events));
-  if parms.deconv_flag && length(parms.ind_deconv_runs) < length(parms.fnames_data)
-    fprintf('%s: WARNING: excluding %d of %d runs from deconvolution, no events file\n',...
-      mfilename,length(parms.fnames_data)-length(parms.ind_deconv_runs),...
-      length(parms.fnames_data));
-  end
-
   [parms.fspath,parms.fs_version,parms.fs_build,parms.fs_complete_flag,errcode,errmsg] = ...
     cmig_check_bids_fsurf(parms.participant_id,parms.session_id,parms.fsurf_rootdir);
   parms.status_extra = struct('fs_version',parms.fs_version,...
@@ -649,6 +634,25 @@ function [parms,errcode,errmsg] = check_input(parms)
     if isempty(parms.TR)
       parms.TR = scan_info.RepetitionTime;
     end
+  end
+
+  % a run too short to analyze (an aborted scan) is left out before the
+  %   preprocessing, which some short runs fail (3dDespike needs 15 frames);
+  %   after skipTRs is set, since its frames are counted after skipTRs
+  [parms,errcode,errmsg] = drop_short_runs(parms);
+  if errcode
+    fprintf('%s: ERROR: %s\n',mfilename,errmsg);
+    return;
+  end
+
+  % a run with no events file has no design, so every stimulus column would be
+  %   all zeros and 3dDeconvolve refuses the fit. Such a run is excluded from
+  %   the deconvolution and kept for the data time series and correlations
+  parms.ind_deconv_runs = find(~cellfun(@isempty,parms.fnames_events));
+  if parms.deconv_flag && length(parms.ind_deconv_runs) < length(parms.fnames_data)
+    fprintf('%s: WARNING: excluding %d of %d runs from deconvolution, no events file\n',...
+      mfilename,length(parms.fnames_data)-length(parms.ind_deconv_runs),...
+      length(parms.fnames_data));
   end
 
   % compute combined trim minutes and ntpoints lists
@@ -848,7 +852,8 @@ return;
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 function [parms,errcode,errmsg] = drop_short_runs(parms)
-  % leave out the runs with fewer than min_numTRs frames
+  % leave out the runs with fewer than min_numTRs frames after skipTRs,
+  %   the frames the later steps keep
   errcode = 0; errmsg = [];
   nruns = length(parms.fnames_data);
   nframes = zeros(1,nruns);
@@ -860,17 +865,17 @@ function [parms,errcode,errmsg] = drop_short_runs(parms)
       errmsg = sprintf('failed to read header of %s:\n%s',parms.fnames_data{i},me.message);
       return;
     end
-    nframes(i) = volsz(4);
+    nframes(i) = volsz(4) - parms.skipTRs;
   end
   ind = find(nframes >= parms.min_numTRs);
   if length(ind) == nruns, return; end
   for i = setdiff(1:nruns,ind)
-    fprintf('%s: WARNING: run %d has %d frames, fewer than min_numTRs (%d); left out\n',...
+    fprintf('%s: WARNING: run %d has %d frames after skipTRs, fewer than min_numTRs (%d); left out\n',...
       mfilename,parms.run_numbers(i),nframes(i),parms.min_numTRs);
   end
   if isempty(ind)
     errcode = 1;
-    errmsg = sprintf('not processed: every run has fewer than min_numTRs (%d) frames',parms.min_numTRs);
+    errmsg = sprintf('not processed: every run has fewer than min_numTRs (%d) frames after skipTRs',parms.min_numTRs);
     return;
   end
   run_fields = {'fnames_data','fnames_events','fnames_info','fnames_motion',...
@@ -1049,6 +1054,12 @@ function [parms,procflag] = check_output(parms)
       if nruns > 1, run_entities{end+1} = ''; end
       for ri = 1:length(run_entities)
         run_entity = run_entities{ri};
+        % a fit skipped for too few frames after censoring has only its
+        %   n/a tabdat, no stats
+        if parms.roi_flag && deconv_skipped_tsv(sprintf('%s/%s_%s_task-%s%s_atlas-aseg_fstat.tsv',...
+            parms.outdir,parms.participant_id,parms.session_id,parms.task,run_entity))
+          continue;
+        end
         for h = 1:length(parms.hemilist)
           bids_hemi = cmig_get_bids_hemi(parms.hemilist{h});
           fstem_ico = sprintf('%s/%s%s_hemi-%s_atlas-ico5',parms.outdir,parms.outstem,run_entity,bids_hemi);
@@ -1112,7 +1123,7 @@ function [parms,procflag] = check_output(parms)
           end
         end
         % session fstat and deconv tabdat (copy_single_run_outputs writes
-        %   them for one run)
+        %   them without a concatenated fit, n/a if no run was fitted)
         if nruns > 0
           for a = 1:length(deconv_atlaslist)
             output_files{end+1} = sprintf('%s/%s_atlas-%s_fstat.tsv',parms.outdir,bids_base,deconv_atlaslist{a});
@@ -1166,6 +1177,21 @@ function [parms,procflag] = check_output(parms)
     mmil_mkdir(parms.tmpdir);
     write_tmpdir_selection(parms);
   end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function flag = deconv_skipped_tsv(fname_tsv)
+  % true for an fstat TSV whose values are all n/a: written so for a
+  %   deconvolution skipped for too few frames after censoring (a fitted
+  %   ROI always has an F statistic)
+  flag = false;
+  if ~exist(fname_tsv,'file'), return; end
+  lines = regexp(strtrim(fileread(fname_tsv)),'\r?\n','split');
+  if length(lines) < 2, return; end
+  vals = regexp(lines{2},'\t','split');
+  vals = vals(3:end);
+  flag = ~isempty(vals) && all(strcmp(vals,'n/a'));
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1865,27 +1891,46 @@ function errmsg = write_task_motion_tabdat(parms,dparms)
   % the dof is that of the ROI fits, per run and over the concatenated runs,
   %   as 3dDeconvolve gives it for the t statistics: the uncensored time
   %   points less the regressors. With one run, the session's is the run's.
-  %   Without a deconvolution there is none, and no dof columns
+  %   Without a deconvolution there is none, and no dof columns.
+  %   Per-run columns are for the deconvolution's runs only, numbered as the
+  %   per-run betas (r01, r02); without a deconvolution there are none
   nruns = length(parms.fnames_data);
   dofvec = NaN;
   dofvec_run = nan(1,nruns);
   deconv_meanfd = [];
+  run_index = [];
   if ~isempty(dparms)
+    run_index = dparms.run_index;
     [deconv_meanfd,tmp_errmsg] = deconv_motion_stats(dparms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     run_numbers = deconv_run_numbers(dparms,length(dparms.fnames_data));
+    % a skipped run (too few frames after censoring) has no fit and no dof
+    skipped = dparms.deconv_skipped;
     for r = 1:length(run_numbers)
+      if skipped(r), continue; end
       fname_info = sprintf('%s/run%02d_roi_deconv_3dDeconv_stats_info.mat',...
         parms.tmpdir,run_numbers(r));
       [dofvec_run(dparms.run_index(r)),tmp_errmsg] = read_deconv_dof(fname_info);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     end
-    if length(run_numbers) > 1
+    % the session's fit: the concatenation, else the one fitted run, else none
+    usable = find(~skipped);
+    if dparms.concat_flag
       [dofvec,tmp_errmsg] = read_deconv_dof(sprintf('%s/roi_deconv_3dDeconv_stats_info.mat',...
         parms.tmpdir));
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+    elseif length(usable) == 1
+      dofvec = dofvec_run(dparms.run_index(usable));
+      if length(run_numbers) > 1
+        % the mean FD over the frames of that run's fit
+        sparms = dparms;
+        sparms.fnames_motion_1d = {dparms.fnames_motion_1d{usable}};
+        [~,sparms.fname_censor] = prep_motion_run(usable,dparms);
+        [deconv_meanfd,tmp_errmsg] = deconv_motion_stats(sparms);
+        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      end
     else
-      dofvec = dofvec_run(dparms.run_index(1));
+      deconv_meanfd = NaN;
     end
   end
   cmig_write_tabdat_fmri_motion('indir',parms.outdir,...
@@ -1893,7 +1938,7 @@ function errmsg = write_task_motion_tabdat(parms,dparms)
     'outdir',parms.outdir,...
     'task',parms.task,'colstem',sprintf('mr_y_qc__mot__tfmri__%s',parms.task),...
     'participant_id',parms.participant_id,'session_id',parms.session_id,...
-    'dofvec',dofvec,'dofvec_run',dofvec_run,...
+    'dofvec',dofvec,'dofvec_run',dofvec_run,'run_index',run_index,...
     'deconv_meanfd',deconv_meanfd,...
     'forceflag',parms.forceflag);
 return;
@@ -2718,9 +2763,10 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [errcode,errmsg] = run_deconv_per_run(parms)
+function [errcode,errmsg,skipped] = run_deconv_per_run(parms)
   errcode = 0; errmsg = [];
   nruns = length(parms.fnames_data);
+  skipped = false(1,nruns);
   stimdir = sprintf('%s/stims',parms.tmpdir);
   % r indexes the runs handed to the deconvolution; rnum is the run it was in
   %   the session, which differs when a run was excluded for having no events
@@ -2752,6 +2798,22 @@ function [errcode,errmsg] = run_deconv_per_run(parms)
     [errcode,tmp_errmsg,rparms] = run_deconv_design(rparms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, return; end
+
+    % 3dDeconvolve needs more frames left after censoring than parameters
+    if ~isempty(rparms.stim_fnames)
+      [fit_flag,nkept,npar] = deconv_fits(rparms,rparms.fname_design,0);
+      if ~fit_flag
+        skipped(r) = true;
+        tmp_errmsg = sprintf('run-%02d deconvolution skipped: too few frames after censoring (%d for %d parameters)',...
+          rnum,nkept,npar);
+        fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
+        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+        if parms.roi_flag
+          errmsg = cmig_append_errmsg(errmsg,write_skipped_tabdat(rparms));
+        end
+        continue;
+      end
+    end
 
     if parms.roi_flag
       [errcode,tmp_errmsg] = run_deconv_roi(rparms);
@@ -2790,7 +2852,8 @@ return;
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 function [errcode,errmsg] = copy_single_run_outputs(parms)
-  % run_deconv_concat_runs does nothing for a single run, so nothing writes
+  % run_deconv_concat_runs does nothing for a single run (or a concatenation
+  %   with too few frames after censoring), so nothing writes
   %   the bare-stem outputs that the concat-format files and the tabulated
   %   data are read from, and the session drops out of tfmri_stats. The one
   %   run's fit IS the session result, as the release treated it, so its
@@ -2801,8 +2864,23 @@ function [errcode,errmsg] = copy_single_run_outputs(parms)
   %   skips the post-normalization without complaint, so that route would
   %   quietly write un-normalized session betas
   errcode = 0; errmsg = [];
-  if length(parms.fnames_data) ~= 1, return; end
-  run_numbers = deconv_run_numbers(parms,1);
+  if parms.concat_flag, return; end
+  if isempty(parms.stim_fnames), return; end
+  % the one fitted run is the session's fit, as for a one-run session; with
+  %   none (or, the concatenation skipped, more than one), the session's
+  %   deconv and fstat tabdat are n/a
+  usable = find(~parms.deconv_skipped);
+  if length(usable) ~= 1
+    if parms.roi_flag
+      sparms = parms;
+      sparms.run_tag = '';
+      sparms.col_run_tag = '';
+      errmsg = write_skipped_tabdat(sparms);
+    end
+    return;
+  end
+  run_numbers = deconv_run_numbers(parms,length(parms.fnames_data));
+  run_numbers = run_numbers(usable);
   tag = sprintf('_run-%02d',run_numbers(1));
   % restricted to this task: outdir is shared across tasks, and another task
   %   in the session may legitimately have per-run outputs of its own
@@ -2866,9 +2944,23 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [errcode,errmsg] = run_deconv_concat_runs(parms)
-  errcode = 0; errmsg = [];
-  if length(parms.fnames_data) <= 1, return; end
+function [errcode,errmsg,concat_flag] = run_deconv_concat_runs(parms)
+  errcode = 0; errmsg = []; concat_flag = false;
+  nruns = length(parms.fnames_data);
+  if nruns <= 1, return; end
+  if isempty(parms.stim_fnames), return; end
+
+  % 3dDeconvolve needs more frames left after censoring than parameters: a
+  %   run's design plus a baseline polynomial for each further run
+  [fit_flag,nkept,npar] = deconv_fits(parms,parms.fnames_design_per_run{1},...
+    (nruns-1)*(parms.detrend+1));
+  if ~fit_flag
+    errmsg = sprintf('concatenated runs deconvolution skipped: too few frames after censoring (%d for %d parameters)',...
+      nkept,npar);
+    fprintf('%s: WARNING: %s\n',mfilename,errmsg);
+    return;
+  end
+  concat_flag = true;
 
   if parms.roi_flag
     % run roi deconvolution on concatenated data
@@ -2909,6 +3001,64 @@ function [errcode,errmsg] = run_deconv_concat_runs(parms)
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, return; end
   end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [fit_flag,nkept,npar] = deconv_fits(parms,fname_design,nextra)
+  % whether the frames left after censoring (fname_censor) outnumber the
+  %   parameters: the columns of fname_design plus nextra; 3dDeconvolve
+  %   stops with "Insufficient data" otherwise
+  censor = load(parms.fname_censor);
+  if parms.censor_flag
+    nkept = nnz(censor);
+  else
+    nkept = numel(censor);
+  end
+  npar = design_ncols(fname_design) + nextra;
+  fit_flag = nkept > npar;
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function ncols = design_ncols(fname_design)
+  % the number of regressors in a 3dDeconvolve .xmat.1D (first data row)
+  ncols = 0;
+  fid = fopen(fname_design,'r');
+  if fid < 0, error('failed to open %s',fname_design); end
+  while true
+    tline = fgetl(fid);
+    if ~ischar(tline), break; end
+    tline = strtrim(tline);
+    if isempty(tline) || tline(1) == '#', continue; end
+    ncols = length(sscanf(tline,'%f'));
+    break;
+  end
+  fclose(fid);
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function errmsg = write_skipped_tabdat(parms)
+  % deconv and fstat tabdat of a skipped fit, all n/a: an all-NaN roi deconv
+  %   mat (F statistic and a beta and sem per condition) is written where
+  %   the writers read the fit's
+  errmsg = [];
+  [~,instem] = cmig_get_fileparts(parms.fnames_extract{1});
+  tmp = load(sprintf('%s/%s_roi_data.mat',parms.tmpdir,instem),'roinames');
+  roinames = tmp.roinames;
+  tmp = load(sprintf('%s/deconv_condnames.mat',parms.tmpdir),'condnames');
+  vol = NaN(length(roinames),1+2*length(tmp.condnames));
+  [~,~,fname_norm] = deconv_roi_fname(parms);
+  save(fname_norm,'vol','roinames','-v7.3');
+  errmsg = cmig_append_errmsg(errmsg,write_deconv_tabdat(parms));
+  cmig_write_tabdat_tfmri_fstat('indir',parms.tmpdir,...
+    'instem','roi_deconv_3dDeconv_norm',...
+    'outdir',parms.outdir,...
+    'colstem','mr_y_tfmri','task',parms.task,'run_tag',parms.run_tag,...
+    'col_run_tag',parms.col_run_tag,...
+    'participant_id',parms.participant_id,'session_id',parms.session_id,...
+    'forceflag',parms.forceflag);
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

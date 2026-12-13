@@ -140,8 +140,8 @@ ARG CMIG_PIPELINE_VERSION=unknown
 #   status files' app_version
 ARG CMIG_IMAGE_TAG=
 ARG GITHUB_URL=https://github.com/cmig-research-group
-ARG CMIG_PIPELINE_TAG=1.1.0
-ARG APP_SHA256=efcbd0fb253b1baf596906270227511c11702c883efe2d137fb89803b5ae4e7e
+ARG CMIG_PIPELINE_TAG=1.2.0
+ARG APP_SHA256=44110795d6b087bd18e67661eede259fb2175d1bc7ee1c3af223bf32058d452e
 ARG ATLAS_TAG=1.0.0
 ARG ATLAS_SHA256=e3511fc2a0e427d7a6158319273fa18d5cdfcf656292c89606865990b116557a
 ARG GDF_TAG=1.0.0
@@ -608,7 +608,7 @@ RUN L=/documentation/licenses \
  && test -s $L/Synb0-DISCO/synb0-license-MIT.txt && test -s $L/TORTOISE/LICENSE \
  && test -s $L/bids-validator/LICENSE && test -s $L/bids-validator/LICENSE_deno.md \
  && test -s $L/MNI_ICBM152/COPYING && test -n "$(ls $L/python)" \
- && test -s $L/PolyForm-Noncommercial-1.0.0.md \
+ && test -s $L/PolyForm-Noncommercial-1.0.0.md && test -s $L/jsystem/LICENSE.md \
  && ls $L/FreeSurfer/license.freesurfer_SLA.txt
 COPY --from=fetch /out/app/cmig_run_bids_module /usr/pubsw/packages/MMPS/apps/cmig_run_bids_module
 

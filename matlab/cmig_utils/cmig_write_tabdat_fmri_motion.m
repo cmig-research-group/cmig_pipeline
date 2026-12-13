@@ -27,6 +27,10 @@ function cmig_write_tabdat_fmri_motion(varargin)
 %   'dofvec_run': per-run dof, in place of the one in the roi_corrmat file
 %     one value per run of the roi_corrmat file; NaN for a run with none
 %     {default = []}
+%   'run_index': runs of the roi_corrmat file given per-run columns, as
+%     r01, r02, ... in this order (a task's deconvolution runs); empty for none
+%     single-subject mode only
+%     {default = []}
 %   'deconv_meanfd': session mean framewise displacement over the frames
 %     the deconvolution kept; written for a task only, when given
 %     single-subject mode only
@@ -35,13 +39,8 @@ function cmig_write_tabdat_fmri_motion(varargin)
 %     {default = 0}
 %
 % Created:  05/20/2026 by Don Hagler
-% Prev Mod: 05/28/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 09/24/2026 by Don Hagler
-% Prev Mod: 10/03/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Last Mod: 11/22/2026 by Don Hagler
+% Prev Mod: 11/22/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -58,6 +57,7 @@ parms = mmil_args2parms(varargin,{...
   'session_id',[],[],...
   'dofvec',[],[],...
   'dofvec_run',[],[],...
+  'run_index',[],[],...
   'deconv_meanfd',[],[],...
   'forceflag',false,[false true],...
 });
@@ -149,6 +149,23 @@ if deconv_flag
   end
   data.deconv_meanfd = single(parms.deconv_meanfd(1));
 end
+
+% per-run columns only for the runs in run_index, renumbered in that order
+run_index = parms.run_index(:)';
+if ~isempty(run_index) && (nsubs ~= 1 || any(run_index < 1) || any(run_index > nruns))
+  fprintf('%s: ERROR: run_index must be runs 1 to %d of a single subject\n',mfilename,nruns);
+  return;
+end
+run_fields = {'nvolfdsubdeconvvec_run','nvolvec_run','nvolfdsubvec_run',...
+  'nvolfdsubcontvec_run','ntpointvec_run','meanfdvec_run','maxfdvec_run',...
+  'meanrotvec_run','maxrotvec_run','meantransvec_run','maxtransvec_run',...
+  'dofvec_run','nframesvec_run'};
+for f = 1:length(run_fields)
+  if isfield(data,run_fields{f})
+    data.(run_fields{f}) = data.(run_fields{f})(:,run_index);
+  end
+end
+nruns = length(run_index);
 
 mmil_mkdir(parms.outdir);
 

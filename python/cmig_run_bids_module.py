@@ -35,7 +35,8 @@ Prev mod: 11/12/2026 by Don Hagler
 Prev mod: 11/13/2026 by Don Hagler
 Prev mod: 11/14/2026 by Don Hagler
 Prev mod: 11/15/2026 by Don Hagler
-Last mod: 11/30/2026 by Don Hagler
+Prev mod: 11/30/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 """
 
 import argparse
@@ -158,7 +159,7 @@ MODULES = {
         'options': {'modality': '', 'cleanup_flag': '', 'export_flag': '', 'verbose': '',
                     'forceflag': '', 'motion_radius': '',
                     'method': '', 'fMRI_minTRs': '', 'afni_flag': '',
-                    'censor_reg_flag': ''},
+                    'censor_reg_flag': '', 'tmp_rootdir': ''},
         # the status file is in the modality subdirectory
         'required': ['modality'],
         'indirs': ['raw_rootdir'],

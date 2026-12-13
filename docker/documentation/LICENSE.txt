@@ -53,6 +53,10 @@ see: licenses/PolyForm-Noncommercial-1.0.0.md
 
 The following functions are copied from or based on FreeSurfer's MATLAB functions, Copyright The General Hospital Corporation (Boston, MA), and are distributed under the FreeSurfer Software License Agreement: fs_colorlut.m, fs_fread3.m, fs_load_mgh.m, fs_load_nifti.m, fs_load_nifti_hdr.m, fs_read_annotation.m, fs_read_curv.m, fs_read_label.m, fs_read_surf.m, fs_save_mgh.m, fs_write_label.m.
 
+The function jsystem.m, from matlab-jsystem (https://github.com/avivrosenberg/matlab-jsystem), Copyright (c) 2016 Aviv Rosenberg, is distributed under the MIT License, as are the changes made to it at the J. Craig Venter Institute.
+
+see: licenses/jsystem/LICENSE.md
+
 The compiled app includes parts of the Surface Morphometry Toolbox (Copyright (c) Anders Dale, Mukund Balasubramanian and Gennan Chen; all rights reserved), in compiled, encrypted form, with some of its MEX and data files. They are included with permission, are not covered by the notices above, and may be used only as part of the CMIG BIDS app; they may not be extracted or redistributed separately.
 
 ###########################################################################

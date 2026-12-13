@@ -2050,6 +2050,9 @@ f bin/glnxa64/libmwagentspfutils.so
 f bin/glnxa64/libmwagentutils.so
 f bin/glnxa64/libmwamd.so
 f bin/glnxa64/libmwarchivecore.so
+f bin/glnxa64/libmwbestexamplar_halide.so
+f bin/glnxa64/libmwbilatfilt_halide.so
+f bin/glnxa64/libmwbilinearInterp_halide.so
 f bin/glnxa64/libmwbinder.so
 f bin/glnxa64/libmwblas.so
 f bin/glnxa64/libmwboost_atomic.so.1.78.0
@@ -2063,12 +2066,14 @@ f bin/glnxa64/libmwboost_log.so.1.78.0
 f bin/glnxa64/libmwboost_program_options.so.1.78.0
 f bin/glnxa64/libmwboost_random.so.1.78.0
 f bin/glnxa64/libmwboost_serialization.so.1.78.0
+f bin/glnxa64/libmwboost_system.so.1.78.0
 f bin/glnxa64/libmwboost_thread.so.1.78.0
 f bin/glnxa64/libmwboost_timer.so.1.78.0
 f bin/glnxa64/libmwbridge.so
 f bin/glnxa64/libmwbuiltin.so
 f bin/glnxa64/libmwbuiltinsutil.so
 f bin/glnxa64/libmwbwdistEDTFTbuiltins.so
+f bin/glnxa64/libmwbwmorph3_halide.so
 f bin/glnxa64/libmwca_analysis.so
 f bin/glnxa64/libmwca_analysis_impl.so
 f bin/glnxa64/libmwca_astapi.so
@@ -2117,6 +2122,7 @@ f bin/glnxa64/libmwddux_loggingapi.so
 f bin/glnxa64/libmwdebug_printer.so
 f bin/glnxa64/libmwdiagnostic.so
 f bin/glnxa64/libmwdictionary.so
+f bin/glnxa64/libmwdiffusefilt_halide.so
 f bin/glnxa64/libmwdisplay_core.so
 f bin/glnxa64/libmwdisplay_device.so
 f bin/glnxa64/libmwdisplay_services.so
@@ -2141,6 +2147,7 @@ f bin/glnxa64/libmwfe_parfor.so
 f bin/glnxa64/libmwfe_parser.so
 f bin/glnxa64/libmwfe_spmd.so
 f bin/glnxa64/libmwfe_util.so
+f bin/glnxa64/libmwfeatureDistanceMetrics_halide.so
 f bin/glnxa64/libmwfftw3.so
 f bin/glnxa64/libmwfftw3.so.3
 f bin/glnxa64/libmwfftw3.so.3.5.8
@@ -2209,6 +2216,7 @@ f bin/glnxa64/libmwgraphics_state.so
 f bin/glnxa64/libmwgraphics_util.so
 f bin/glnxa64/libmwgrayto16.so
 f bin/glnxa64/libmwgui.so
+f bin/glnxa64/libmwhalideRuntime.so
 f bin/glnxa64/libmwhandle_graphics.so
 f bin/glnxa64/libmwhelpsystem_core_doclanguage.so
 f bin/glnxa64/libmwhg.so
@@ -2225,12 +2233,15 @@ f bin/glnxa64/libmwidlebusyevents.so
 f bin/glnxa64/libmwimages.so
 f bin/glnxa64/libmwimagesbuiltin.so
 f bin/glnxa64/libmwimagescore.so
+f bin/glnxa64/libmwimageshalide.so
 f bin/glnxa64/libmwimagesipp.so
 f bin/glnxa64/libmwimagesitk.so
 f bin/glnxa64/libmwindexingapimethods.so
 f bin/glnxa64/libmwint16touint16.so
 f bin/glnxa64/libmwint32touint32.so
 f bin/glnxa64/libmwint8touint8.so
+f bin/glnxa64/libmwinterp3d_halide.so
+f bin/glnxa64/libmwinterpolation_halide.so
 f bin/glnxa64/libmwiocommonvalidation.so
 f bin/glnxa64/libmwipp.so
 f bin/glnxa64/libmwippfilter.so
@@ -2239,6 +2250,7 @@ f bin/glnxa64/libmwippreconstruct.so
 f bin/glnxa64/libmwiptutil.so
 f bin/glnxa64/libmwiqm.so
 f bin/glnxa64/libmwir.so
+f bin/glnxa64/libmwiradon_halide.so
 f bin/glnxa64/libmwjmi.so
 f bin/glnxa64/libmwjpg8c.so
 f bin/glnxa64/libmwjproxy.so
@@ -2256,6 +2268,7 @@ f bin/glnxa64/libmwlf_tracer.so
 f bin/glnxa64/libmwlf_util.so
 f bin/glnxa64/libmwlicensemarkerfile.so
 f bin/glnxa64/libmwlivecode.so
+f bin/glnxa64/libmwllf_halide.so
 f bin/glnxa64/libmwload_context.so
 f bin/glnxa64/libmwlocale.so
 f bin/glnxa64/libmwlocalemcos.so
@@ -2275,6 +2288,7 @@ f bin/glnxa64/libmwm_interpreter.so
 f bin/glnxa64/libmwm_lxe.so
 f bin/glnxa64/libmwm_parser.so
 f bin/glnxa64/libmwma57.so
+f bin/glnxa64/libmwmarchingcubes_halide.so
 f bin/glnxa64/libmwmathbit.so
 f bin/glnxa64/libmwmathcgeo.so
 f bin/glnxa64/libmwmathcore.so
@@ -2339,6 +2353,9 @@ f bin/glnxa64/libmwmodeling_mf0_utils.so
 f bin/glnxa64/libmwmodule_descriptor_implementation.so
 f bin/glnxa64/libmwmodule_descriptor_interfaces.so
 f bin/glnxa64/libmwmodule_feature.so
+f bin/glnxa64/libmwmorphop2_halide.so
+f bin/glnxa64/libmwmorphop3_full_halide.so
+f bin/glnxa64/libmwmorphop3_halide.so
 f bin/glnxa64/libmwmorphop_binary_tbb.so
 f bin/glnxa64/libmwmorphop_ipp.so
 f bin/glnxa64/libmwmorphop_ocv.so
@@ -2356,6 +2373,7 @@ f bin/glnxa64/libmwmst.so
 f bin/glnxa64/libmwmstream.so
 f bin/glnxa64/libmwmtasks.so
 f bin/glnxa64/libmwmtok.so
+f bin/glnxa64/libmwmultissim_halide.so
 f bin/glnxa64/libmwmvm.so
 f bin/glnxa64/libmwmvm_events.so
 f bin/glnxa64/libmwnamesuggestion.so
@@ -2363,6 +2381,7 @@ f bin/glnxa64/libmwnativedisplay.so
 f bin/glnxa64/libmwnativejava_services.so
 f bin/glnxa64/libmwnavigation_history_utils.so
 f bin/glnxa64/libmwnhood.so
+f bin/glnxa64/libmwnlm_halide.so
 f bin/glnxa64/libmwobject_serialization_customization.so
 f bin/glnxa64/libmwollauthzsharedutils.so
 f bin/glnxa64/libmwollsharedexceptions.so
@@ -2414,6 +2433,10 @@ f bin/glnxa64/libmwregexp.so
 f bin/glnxa64/libmwrelease_info.so
 f bin/glnxa64/libmwresource_core.so
 f bin/glnxa64/libmwresources_folder.so
+f bin/glnxa64/libmwrgb2lab_double_halide.so
+f bin/glnxa64/libmwrgb2lab_single_halide.so
+f bin/glnxa64/libmwrgb2lightness_double_halide.so
+f bin/glnxa64/libmwrgb2lightness_single_halide.so
 f bin/glnxa64/libmwsave_context.so
 f bin/glnxa64/libmwsaveload.so
 f bin/glnxa64/libmwscl_core.so

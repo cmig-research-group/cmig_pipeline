@@ -54,8 +54,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_func(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 11/28/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/09/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -742,7 +742,7 @@ function row = convert_func_row(qcinfo, participant_id, session_id)
         row.mr_y_qc__post__aut__fmri__rev__inter__intra__temp__snr_ratio = qcinfo.inter_intra_tSNR_ratio_rev;
         row.mr_y_qc__post__aut__fmri__rev__inter__temp__snr_med    = qcinfo.inter_tSNR_median_rev;
         row.mr_y_qc__post__aut__fmri__rev__intra__temp__snr_med    = qcinfo.intra_tSNR_median_rev;
-        row.mr_y_qc__post__aut__fmri__rev__inter__intra__temp__snr__med_ratio = qcinfo.inter_intra_tSNR_median_ratio_rev;
+        row.mr_y_qc__post__aut__fmri__rev__inter__intra__t__snr__med_ratio = qcinfo.inter_intra_tSNR_median_ratio_rev;
         row.mr_y_qc__post__aut__fmri__rev__inter__corr_min     = qcinfo.inter_corr_min_rev;
         row.mr_y_qc__post__aut__fmri__rev__inter__com__dist_max = qcinfo.inter_com_dist_max_rev;
       end

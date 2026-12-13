@@ -32,7 +32,8 @@ Prev mod: 10/20/2026 by Don Hagler
 Prev mod: 10/21/2026 by Don Hagler
 Prev mod: 11/01/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/15/2026 by Don Hagler
+Prev mod: 11/15/2026 by Don Hagler
+Last mod: 12/09/2026 by Don Hagler
 """
 from __future__ import print_function
 import math
@@ -1706,8 +1707,9 @@ def compute_behav_sst(df):
 
     # n_cs for SSRT uses the correct_stop column (response-field logic),
     # as MATLAB does, not the trial_type count CorrectStop_counts_total uses
-    n_correct_stop = int(stop_rows['correct_stop'].apply(
-        pd.to_numeric, errors='coerce').fillna(0).sum())
+    # float dtype, so no stop rows sums to 0 (an empty str Series sums to '')
+    n_correct_stop = int(pd.to_numeric(stop_rows['correct_stop'],
+        errors='coerce').astype(float).fillna(0).sum())
     if n_stop_total > 0 and go_rts_filled:
         prob_stop_fail = 1.0 - n_correct_stop / n_stop_total
         sorted_go = sorted(go_rts_filled)

@@ -46,12 +46,15 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fmap(participant_id,session_
 %     one session TSV and one series TSV per acq type:
 %       {participant_id}_{session_id}_acq-{acq}_desc-session_postqc.tsv
 %       {participant_id}_{session_id}_acq-{acq}_desc-epi_postqc.tsv
+%     a session with no processed fmap EPI data whose proc func applied no
+%       B0 unwarping (acq_types with func): no tsv outputs, status errcode 0
+%       with errmsg 'no B0 unwarping in proc func'
 %   errcode: error code (0 = success, 1 = error)
 %   errmsg: error message string (empty if no error)
 %
 % Created:  06/17/2026 by Don Hagler
-% Prev Mod: 11/28/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -63,8 +66,9 @@ startdate = datestr(now,'yyyy-mm-ddTHH:MM:SS.FFF');
 parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdir,output_rootdir,varargin);
 
 [parms,errcode,errmsg] = check_input(parms);
-if errcode
+if errcode || parms.no_b0uw_flag
   cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,parms.status_module,errcode,errmsg,parms.status_extra,startdate);
+  if ~errcode, outdir = parms.outdir; end
   return;
 end
 
@@ -141,6 +145,7 @@ function parms = check_parms(participant_id,session_id,proc_rootdir,fsurf_rootdi
   end
 
   parms.status_extra = [];
+  parms.no_b0uw_flag = false;
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -211,6 +216,14 @@ function [parms,errcode,errmsg] = check_input(parms)
   all_empty = isempty(parms.fnames_func_ap) && isempty(parms.fnames_func_pa) && ...
               isempty(parms.fnames_dwi_ap)  && isempty(parms.fnames_dwi_pa);
   if all_empty
+    % proc func applied no B0 unwarping (no usable func field map pair), so
+    %   there are no acq-func field maps to check: not an error
+    if ismember('func',parms.acq_types) && no_func_b0_unwarp(parms)
+      parms.no_b0uw_flag = true;
+      errmsg = 'no B0 unwarping in proc func';
+      fprintf('%s: WARNING: %s\n',mfilename,errmsg);
+      return;
+    end
     errcode = 1;
     errmsg  = 'not processed: no processed fmap EPI data found for requested acq_types';
     fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -357,19 +370,24 @@ function [series_qcstruct,session_rows,errcode,errmsg] = qc_fmap(parms)
 
     % difference between the AP and PA interscan means
     rms_diff = NaN;
-    fname_mean_pa = [];
-    if isfield(fname_means,label_pa)
-      fname_mean_pa = fname_means.(label_pa);
-    elseif strcmp(at,'dwi') && isfield(fname_means,label_ap)
-      % proc dwi keeps no PA field map, so PA is the first b0 frame of the
-      %   processed dwi the AP field map is intended for, on its grid
-      [fname_mean_pa,em] = get_dwi_PA_b0(...
-        parms.fnames_dwi_ap{1},parms.fnames_info_dwi_ap{1},fname_means.(label_ap),parms);
+    fname_mean_ap = []; fname_mean_pa = [];
+    if isfield(fname_means,label_ap), fname_mean_ap = fname_means.(label_ap); end
+    if isfield(fname_means,label_pa), fname_mean_pa = fname_means.(label_pa); end
+    % proc dwi keeps only the reverse field map (AP, or PA for an AP dwi), so
+    %   the other side is the first b0 frame of the processed dwi it is
+    %   intended for, on its grid
+    if strcmp(at,'dwi') && ~isempty(fname_mean_ap) && isempty(fname_mean_pa)
+      [fname_mean_pa,em] = get_dwi_b0(...
+        parms.fnames_dwi_ap{1},parms.fnames_info_dwi_ap{1},fname_mean_ap,'PA',parms);
+      errmsgs{end+1} = em;
+    elseif strcmp(at,'dwi') && isempty(fname_mean_ap) && ~isempty(fname_mean_pa)
+      [fname_mean_ap,em] = get_dwi_b0(...
+        parms.fnames_dwi_pa{1},parms.fnames_info_dwi_pa{1},fname_mean_pa,'AP',parms);
       errmsgs{end+1} = em;
     end
-    if isfield(fname_means,label_ap) && ~isempty(fname_mean_pa)
+    if ~isempty(fname_mean_ap) && ~isempty(fname_mean_pa)
       [rms_diff,em] = calc_fmap_AP_PA_diff(...
-        fname_means.(label_ap),fname_mean_pa,at,parms);
+        fname_mean_ap,fname_mean_pa,at,parms);
       errmsgs{end+1} = em;
     end
 
@@ -678,20 +696,21 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [fname_mean,errmsg] = get_dwi_PA_b0(fname_ap,fname_info_ap,fname_mean_ap,parms)
-  % first b=0 frame of the processed PA dwi, as the AP side takes the AP
-  %   field map's first frame: the first processed dwi (in name order) whose
-  %   B0FieldSource is the AP field map's B0FieldIdentifier; its grid must
-  %   match the AP mean's, as nothing is resampled
+function [fname_mean,errmsg] = get_dwi_b0(fname_fm,fname_info_fm,fname_mean_fm,dire,parms)
+  % first b=0 frame of the processed dwi of direction dire (PA, or AP for an
+  %   AP dwi), as the other side takes the field map's first frame: the
+  %   first processed dwi (in name order) whose B0FieldSource is the field
+  %   map's B0FieldIdentifier; its grid must match the field map mean's, as
+  %   nothing is resampled
   fname_mean = []; errmsg = [];
   try
-    if isempty(fname_info_ap) || ~exist(fname_info_ap,'file')
-      fname_info_ap = regexprep(fname_ap,'\.nii.*','.json');
+    if isempty(fname_info_fm) || ~exist(fname_info_fm,'file')
+      fname_info_fm = regexprep(fname_fm,'\.nii.*','.json');
     end
-    info = jsondecode(fileread(fname_info_ap));
+    info = jsondecode(fileread(fname_info_fm));
     b0_id = mmil_getfield(info,'B0FieldIdentifier',[]);
     if ~ischar(b0_id) || isempty(b0_id)
-      error('no B0FieldIdentifier in %s',fname_info_ap);
+      error('no B0FieldIdentifier in %s',fname_info_fm);
     end
     fname_dwi = find_dwi_by_b0source(b0_id,parms);
     if isempty(fname_dwi)
@@ -702,16 +721,16 @@ function [fname_mean,errmsg] = get_dwi_PA_b0(fname_ap,fname_info_ap,fname_mean_a
       error('processed dwi or its bval not found: %s',fname_dwi);
     end
     info_dwi = jsondecode(fileread(regexprep(fname_dwi,'\.nii.*','.json')));
-    if ~isequal(pe_toward_posterior(info_dwi),false)
-      error('%s is not PA',fname_dwi);
+    if ~isequal(pe_toward_posterior(info_dwi),strcmp(dire,'AP'))
+      error('%s is not %s',fname_dwi,dire);
     end
     bvals = load(fname_bval);
     ib0 = find(bvals(:)==0,1);
     if isempty(ib0), error('no b=0 frame in %s',fname_bval); end
-    [~,M_ap,~,volsz_ap] = fs_load_mgh(fname_mean_ap,[],[],1);
+    [~,M_fm,~,volsz_fm] = fs_load_mgh(fname_mean_fm,[],[],1);
     [~,M,volsz] = cmig_read_nifti(fname_dwi,1);
-    if ~isequal(volsz(1:3),volsz_ap(1:3)) || max(abs(M(:)-M_ap(:))) > 1e-3
-      error('%s is not on the AP field map grid',fname_dwi);
+    if ~isequal(volsz(1:3),volsz_fm(1:3)) || max(abs(M(:)-M_fm(:))) > 1e-3
+      error('%s is not on the field map grid',fname_dwi);
     end
     if parms.verbose
       fprintf('%s: reading b=0 frame %d of %s...\n',mfilename,ib0,fname_dwi);
@@ -721,13 +740,13 @@ function [fname_mean,errmsg] = get_dwi_PA_b0(fname_ap,fname_info_ap,fname_mean_a
     vol = double(vol(:,:,:,ib0));
     if hdr.scl_slope~=0, vol = vol*hdr.scl_slope + hdr.scl_inter; end
     [~,fstem] = cmig_get_fileparts(fname_dwi);
-    outdir = sprintf('%s/fmap_dwi_PA_b0',parms.tmpdir);
+    outdir = sprintf('%s/fmap_dwi_%s_b0',parms.tmpdir,dire);
     mmil_mkdir(outdir);
     fname_out = sprintf('%s/%s_b0.mgz',outdir,fstem);
     fs_save_mgh(vol,fname_out,M);
     fname_mean = fname_out;
   catch me
-    errmsg = sprintf('PA dwi b0 failed: %s',me.message);
+    errmsg = sprintf('%s dwi b0 failed: %s',dire,me.message);
     fprintf('%s: WARNING: %s\n',mfilename,errmsg);
   end
 return;
@@ -915,25 +934,25 @@ return;
 
 function val = select_b0dx_val(dir_label,run_label,b0_rms_vals,fnames_B0dx)
   % b0_rms is a property of the forward/reverse pair; the B0dx file name
-  %   carries both scans' run labels in its desc entity, in fixed AP then PA
-  %   slots, so match the scan's own direction against the matching slot
+  %   carries both scans' directions and run labels in its desc entity
+  %   (desc-AP<run>PA<run>, or PA<run>AP<run> for proc dwi of an AP dwi), so
+  %   match the scan's own direction against the matching slot
   val = NaN;
   if isempty(b0_rms_vals), return; end
   if length(b0_rms_vals) == 1
     val = b0_rms_vals(1);
     return;
   end
-  switch upper(dir_label)
-    case 'AP', j = 1;
-    case 'PA', j = 2;
-    otherwise, return;
-  end
+  dir_label = upper(dir_label);
+  if ~ismember(dir_label,{'AP','PA'}), return; end
   % a scan without a run entity has run label 'n/a' and an empty desc slot
   if strcmp(run_label,'n/a'), run_label = ''; end
   for k=1:min(length(fnames_B0dx),length(b0_rms_vals))
     [~,fstem] = cmig_get_fileparts(fnames_B0dx{k});
-    tok = regexp(fstem,'_desc-AP([^_]*)PA([^_]*)_B0dx$','tokens','once');
-    if isempty(tok), continue; end
+    tok = regexp(fstem,'_desc-(AP|PA)([^_]*?)(AP|PA)([^_]*)_B0dx$','tokens','once');
+    if isempty(tok) || strcmp(tok{1},tok{3}), continue; end
+    j = 2;
+    if strcmp(tok{3},dir_label), j = 4; end
     if strcmp(run_label,tok{j})
       val = b0_rms_vals(k);
       return;
@@ -1028,6 +1047,19 @@ function session_row = add_fmap_cutoff_cols(session_row,qcinfo,modality)
   session_row.(sprintf('%s__brain__cutoff_score',pfx))         = qcinfo.brain_cutoff;
   session_row.(sprintf('%s__brain__cutoff__dorsal_score',pfx)) = qcinfo.brain_cutoff_dorsal;
   session_row.(sprintf('%s__brain__cutoff__ventral_score',pfx)) = qcinfo.brain_cutoff_ventral;
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function flag = no_func_b0_unwarp(parms)
+  % true when proc func's bold sidecars say no B0 unwarping was applied
+  %   (cmig_get_b0_unwarp_indicator 0); false if indeterminate or applied
+  [fnames,fnames_info] = cmig_get_bids_data(parms.participant_id,...
+    parms.session_id,parms.proc_rootdir,'func','bold');
+  flag = false;
+  if isempty(fnames), return; end
+  flag = isequal(cmig_get_b0_unwarp_indicator(fnames,fnames_info,...
+    parms.proc_rootdir,parms.participant_id,parms.session_id,'func'),0);
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

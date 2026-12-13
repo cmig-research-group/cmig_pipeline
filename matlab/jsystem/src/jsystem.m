@@ -55,6 +55,11 @@ pb.directory(java.io.File(dir));
 % Disable stderror redirection to stdout
 pb.redirectErrorStream(false);
 
+% stderr to a temporary file, read after the process ends: a stderr pipe left
+%   unread while stdout is read blocks the process once it holds 64 KB
+errfile = [tempname '_jsystem_stderr.txt'];
+pb.redirectError(java.io.File(errfile));
+
 % If the user doesn't wan't to use a shell, split the command from it's
 % arguments. Otherwise, prefix the shell invocation.
 if (strcmpi(shell, 'noshell'))
@@ -78,10 +83,18 @@ process = pb.start();
 %% Read output from the process
 
 out = read_inputstream(process.getInputStream());
-err = read_inputstream(process.getErrorStream());
 
 % Get the result code from the process
 res = process.waitFor();
+
+% stderr from the temporary file
+err = '';
+fid = fopen(errfile,'r');
+if fid >= 0
+    err = strtrim(fread(fid,[1 Inf],'*char'));
+    fclose(fid);
+end
+if exist(errfile,'file'), delete(errfile); end
 
 %% Helper function: Reads a java input stream until it's end
 function stream_content = read_inputstream(is)

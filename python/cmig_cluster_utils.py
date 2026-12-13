@@ -32,7 +32,8 @@ Created:  10/29/2026 by Don Hagler
 Prev mod: 11/04/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
 Prev mod: 11/26/2026 by Don Hagler
-Last mod: 11/30/2026 by Don Hagler
+Prev mod: 11/30/2026 by Don Hagler
+Last mod: 12/09/2026 by Don Hagler
 """
 
 import argparse
@@ -48,6 +49,8 @@ import xml.etree.ElementTree as ET
 SCHEDULERS = ['slurm', 'sge']
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30']
 MARKER = '@@JOB'
+# one submit ssh command at most, under MAX_ARG_STRLEN (128 KB)
+MAX_SUBMIT_BYTES = 100000
 
 SLURM_QUEUED = {'PENDING', 'CONFIGURING', 'REQUEUED', 'REQUEUE_FED',
                 'REQUEUE_HOLD', 'RESIZING'}
@@ -102,6 +105,20 @@ def _bash_command(lines):
     """One bash -c command for the script lines, quoted for the remote
     tcsh (single line: tcsh rejects newlines inside quotes)."""
     return 'bash -c {0}'.format(shlex.quote('; '.join(lines)))
+
+
+def _split_by_bytes(items, render):
+    """[items]: items split into consecutive lists whose render(list) is at
+    most MAX_SUBMIT_BYTES (one item per list if it alone is over)."""
+    chunks, cur = [], []
+    for item in items:
+        if cur and len(render(cur + [item]).encode()) > MAX_SUBMIT_BYTES:
+            chunks.append(cur)
+            cur = []
+        cur.append(item)
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def _slurm_state(raw):
@@ -281,9 +298,34 @@ def parse_submit_output(out):
     return ids
 
 
+def _submit_chunks(scheduler, batchdir, job_names, clustmem, clustcpu,
+                   cstr, batchname, pins):
+    """[(job_names, command)]: the submit lines split into bash -c commands
+    of at most MAX_SUBMIT_BYTES each, under the kernel's 128 KB limit on one
+    argument (MAX_ARG_STRLEN), with the cd and mkdir lines in each."""
+    head = submit_lines(scheduler, batchdir, [], clustmem, clustcpu, cstr,
+                        batchname, pins=pins)
+    chunks = []
+    jobs, lines = [], []
+    for job in job_names:
+        job_lines = submit_lines(scheduler, batchdir, [job], clustmem,
+                                 clustcpu, cstr, batchname,
+                                 pins=pins)[len(head):]
+        if jobs and len(_bash_command(head + lines + job_lines).encode()) > \
+                MAX_SUBMIT_BYTES:
+            chunks.append((jobs, _bash_command(head + lines)))
+            jobs, lines = [], []
+        jobs.append(job)
+        lines += job_lines
+    if jobs:
+        chunks.append((jobs, _bash_command(head + lines)))
+    return chunks
+
+
 def submit_jobs(cluster, scheduler, batchdir, job_names, clustmem, clustcpu=1,
                 cstr='qcshjob', batchname=None, dry_run=False, pins=None):
-    """Submit batchdir/<job>.csh for each job in one ssh call (clustmem and
+    """Submit batchdir/<job>.csh for each job in one ssh call, or several
+    for a command over MAX_SUBMIT_BYTES (clustmem and
     clustcpu: one value, or {job_name: value}; pins: {job_name: host});
     return {job_name: jobid} for the jobs whose submit reported an id.
     With dry_run, print the remote command and return {}."""
@@ -296,12 +338,15 @@ def submit_jobs(cluster, scheduler, batchdir, job_names, clustmem, clustcpu=1,
         for line in lines:
             print('  {0}'.format(line))
         return {}
-    timeout = 120 + len(job_names)
-    rc, out, err = run_ssh(cluster, _bash_command(lines), timeout=timeout)
-    if rc is None:
-        print('WARNING: submit to {0} failed: {1}'.format(
-            cluster, err.strip()), file=sys.stderr)
-    ids = parse_submit_output(out)
+    ids = {}
+    for jobs, cmd in _submit_chunks(scheduler, batchdir, job_names, clustmem,
+                                    clustcpu, cstr, batchname, pins):
+        timeout = 120 + len(jobs)
+        rc, out, err = run_ssh(cluster, cmd, timeout=timeout)
+        if rc is None:
+            print('WARNING: submit to {0} failed: {1}'.format(
+                cluster, err.strip()), file=sys.stderr)
+        ids.update(parse_submit_output(out))
     missing = [j for j in job_names if j not in ids]
     if missing:
         print('WARNING: no job id for {0} of {1} jobs on {2}'.format(
@@ -425,11 +470,16 @@ def _slurm_usage(cluster, jobids):
     """job_usage for slurm: the job row's Elapsed, State and NodeList, the
     .batch row's TotalCPU, MaxRSS, MaxDiskRead and MaxDiskWrite (empty on
     the job row)."""
-    cmd = 'sacct -j {0} -P -o {1}'.format(','.join(jobids),
-                                          ','.join(SACCT_FIELDS))
-    rc, out, _ = run_ssh(cluster, cmd)
-    if rc != 0:
-        return None
+    def render(ids):
+        return 'sacct -j {0} -P -o {1}'.format(','.join(ids),
+                                              ','.join(SACCT_FIELDS))
+    # one sacct per chunk of ids, each under the per-argument limit
+    out = ''
+    for ids in _split_by_bytes(list(jobids), render):
+        rc, chunk_out, _ = run_ssh(cluster, render(ids))
+        if rc != 0:
+            return None
+        out += chunk_out
     rows = {}
     for line in out.splitlines():
         parts = line.strip().split('|')
@@ -488,17 +538,25 @@ def _sge_vmem_limit(rec):
 def _sge_usage(cluster, jobids):
     """job_usage for SGE: qacct -j per job in one ssh; memory is maxvmem,
     write is ru_oublock (512-byte blocks), no read."""
-    lines = []
-    for jobid in jobids:
-        job, _, task = jobid.partition('.')
-        lines += ['echo {0} {1}'.format(MARKER, jobid),
-                  'qacct -j {0}{1} 2>&1'.format(
-                      job, ' -t {0}'.format(task) if task else '')]
-    lines.append('exit 0')
-    rc, out, _ = run_ssh(cluster, _bash_command(lines),
-                         timeout=120 + 5 * len(jobids))
-    if rc != 0:
-        return None
+    def render(ids):
+        lines = []
+        for jobid in ids:
+            job, _, task = jobid.partition('.')
+            lines += ['echo {0} {1}'.format(MARKER, jobid),
+                      'qacct -j {0}{1} 2>&1'.format(
+                          job, ' -t {0}'.format(task) if task else '')]
+        lines.append('exit 0')
+        return _bash_command(lines)
+    # one ssh per chunk of ids, each under the per-argument limit
+    out = ''
+    for ids in _split_by_bytes(list(jobids), render):
+        rc, chunk_out, _ = run_ssh(cluster, render(ids),
+                                   timeout=120 + 5 * len(ids))
+        if rc != 0:
+            return None
+        out += chunk_out
+        if out and not out.endswith('\n'):
+            out += '\n'
     chunks = {}
     jobid = None
     for line in out.splitlines():

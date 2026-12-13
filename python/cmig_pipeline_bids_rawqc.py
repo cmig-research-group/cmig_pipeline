@@ -8,6 +8,8 @@ at {output_rootdir}/{pid}/{sid}/{pid}_{sid}_desc-rawqc_status.tsv, with
 errcode 1 where any modality, pc or pcqc failed;
 cmig_mkjobs_bids_pipeline.py checks it after the per-modality status files. With --pc_flag 1,
 protocol compliance is written into --pc_rootdir (default: output_rootdir).
+--tmp_rootdir (e.g. a job's folder on node-local disk) is where cmig_rawqc_bids
+makes its temporary directories; without it, in its output directories.
 
 Created:  06/11/2026 by Don Hagler
 Prev mod: 06/22/2026 by Don Hagler
@@ -22,7 +24,8 @@ Prev mod: 10/29/2026 by Don Hagler
 Prev mod: 11/06/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/20/2026 by Don Hagler
+Prev mod: 11/20/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 """
 
 import argparse
@@ -73,6 +76,9 @@ def build_parser():
                         help='Remove temporary files (default: 1)')
     parser.add_argument('--export_flag', type=int, default=1, choices=[0, 1],
                         help='Create summary images for manual review (default: 1)')
+    parser.add_argument('--tmp_rootdir', default=None,
+                        help='Directory for the modules\' temporary directories, '
+                             'e.g. node-local disk (default: in the output directories)')
     parser.add_argument('--motion_radius', type=int, default=50,
                         help='Head radius (mm) for rotation-to-distance conversion, func+dwi (default: 50)')
     parser.add_argument('--pc_flag', type=int, default=0, choices=[0, 1],
@@ -141,6 +147,7 @@ def run(args):
         'dwi': dict(motion_radius=args.motion_radius),
         'fmap': {},
     }
+    tmp = {'tmp_rootdir': args.tmp_rootdir} if args.tmp_rootdir else {}
     for modality in MODALITIES:
         name = 'cmig_rawqc_bids_' + modality
         raw_subdir = os.path.join(args.raw_rootdir, pid, sid, modality)
@@ -160,7 +167,7 @@ def run(args):
             export_flag=args.export_flag,
             verbose=args.verbose,
             forceflag=args.forceflag,
-            **dict(extra[modality], **infra)
+            **dict(extra[modality], **tmp, **infra)
         )
         results[modality] = (errcode, errmsg)
 

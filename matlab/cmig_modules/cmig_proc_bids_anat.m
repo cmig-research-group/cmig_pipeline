@@ -36,8 +36,8 @@ function [outdir,errcode,errmsg] = cmig_proc_bids_anat(participant_id,session_id
 %   errmsg: error message string (empty if no error)
 %
 % Created:  08/04/2025 by Don Hagler
-% Prev Mod: 11/28/2026 by Don Hagler
-% Last Mod: 12/01/2026 by Don Hagler
+% Prev Mod: 12/01/2026 by Don Hagler
+% Last Mod: 12/09/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -224,6 +224,7 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
 
   atlas_reg_failed = NaN; atlas_reg_corr = NaN; atlas_reg_fvox_miss = NaN;
   atlas_reg_corr_fail = NaN; atlas_reg_fvox_miss_fail = NaN;
+  atlas_reg_reason_fail = NaN; atlas_reg_rot_fail = NaN;
   % NOTE: bias_corr also returns fname_in unchanged when it skips, which it
   %   does for T2w without a T1w reference
   biascorr_applied = false;
@@ -243,7 +244,8 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
           image_range = [];
         end
         [fname_tmp,fname_tmp_mask,M_reg,atlas_reg_failed,atlas_reg_corr,atlas_reg_fvox_miss,...
-          atlas_reg_corr_fail,atlas_reg_fvox_miss_fail] = cmig_reg_T1w_to_atlas(fname_tmp,...
+          atlas_reg_corr_fail,atlas_reg_fvox_miss_fail,atlas_reg_reason_fail,...
+          atlas_reg_rot_fail] = cmig_reg_T1w_to_atlas(fname_tmp,...
           'atlas_flag',parms.atlas_flag,'native_flag',parms.native_flag,'cleanupflag',false,...
           'image_range',image_range,'forceflag',parms.forceflag);
       else
@@ -311,6 +313,8 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
   added.AtlasRegistrationFracVoxMissing = atlas_reg_fvox_miss; % fraction of voxels missing, for the registration applied
   added.AtlasRegistrationFailedCorrelation = atlas_reg_corr_fail; % correlation of the failed registration (NaN if not failed)
   added.AtlasRegistrationFailedFracVoxMissing = atlas_reg_fvox_miss_fail; % fraction of voxels missing of the failed registration (NaN if not failed)
+  added.AtlasRegistrationFailedReason = atlas_reg_reason_fail; % why registration failed: 'correlation', 'missing voxels', or 'rotation' (NaN if not failed)
+  added.AtlasRegistrationFailedRotation = atlas_reg_rot_fail; % [pitch roll yaw] rotations (degrees) of the failed registration (NaN if not failed)
   added.GradUnwarpApplied = gradunwarp_applied; % whether gradient unwarp ran
   added.BiasCorrectionApplied = biascorr_applied; % whether wm bias correction ran
   added.SkullStripped = false; % the brain mask is a separate file, not applied

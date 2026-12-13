@@ -49,8 +49,8 @@ function [b0_rms,b0_rms_vals,fnames_B0dx,errmsg] = cmig_calc_b0dx_rms(proc_rootd
 %   errmsg: messages of B0dx files that could not be read (empty if none)
 %
 % Created:  07/10/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/28/2026 by Don Hagler
+% Prev Mod: 11/28/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 b0_rms = NaN; b0_rms_vals = []; fnames_B0dx = {}; errmsg = [];
@@ -63,7 +63,9 @@ parms = mmil_args2parms(varargin,{...
 });
 
 fmap_dir = sprintf('%s/%s/%s/fmap',proc_rootdir,participant_id,session_id);
-dlist = dir(sprintf('%s/*_acq-%s_desc-AP*PA*_B0dx.nii.gz',fmap_dir,acq_type));
+% desc-AP<run>PA<run>, or PA<run>AP<run> (proc dwi of an AP dwi)
+dlist = [dir(sprintf('%s/*_acq-%s_desc-AP*PA*_B0dx.nii.gz',fmap_dir,acq_type));...
+         dir(sprintf('%s/*_acq-%s_desc-PA*AP*_B0dx.nii.gz',fmap_dir,acq_type))];
 if isempty(dlist)
   fprintf('%s: WARNING: no B0dx file found for acq-%s in %s; b0_rms set to NaN\n',...
     mfilename,acq_type,fmap_dir);

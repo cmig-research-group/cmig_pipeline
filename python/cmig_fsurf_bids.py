@@ -13,7 +13,8 @@ Prev mod: 08/20/2026 by Don Hagler
 Prev mod: 09/02/2026 by Don Hagler
 Prev mod: 10/19/2026 by Don Hagler
 Prev mod: 11/09/2026 by Don Hagler
-Last mod: 11/11/2026 by Don Hagler
+Prev mod: 11/11/2026 by Don Hagler
+Last mod: 12/09/2026 by Don Hagler
 """
 
 import argparse
@@ -152,8 +153,9 @@ def fsurf_recon(participant_id, session_id, proc_rootdir, fsurf_rootdir,
     fsdir = os.path.join(fsurf_rootdir, subjid)
 
     if not fnames_t1w:
-        errmsg = f'T1w input not found for {participant_id} {session_id} in {proc_rootdir}'
-        print(f'ERROR: {errmsg}')
+        # a refusal (e.g. a T2w-only session), not a failure to retry
+        errmsg = 'not processed: no usable T1w'
+        print(f'ERROR: {errmsg} for {participant_id} {session_id} in {proc_rootdir}')
         _write_status(fsdir, participant_id, session_id, 1, errmsg, FS_version,
                       startdate)
         return 1, errmsg

@@ -19,6 +19,9 @@ function [outdir,errcode,errmsg] = cmig_rawqc_bids(participant_id,session_id,inp
 %     {default = 1}
 %   'export_flag': [0|1] create summary images for manual review
 %     {default = 1}
+%   'tmp_rootdir': directory in which to make the temporary directories
+%     (e.g. node-local disk); empty: in the output directory
+%     {default = []}
 %   'verbose': [0|1] display status messages
 %     {default = 0}
 %   'forceflag': [0|1] overwrite existing output
@@ -62,8 +65,8 @@ function [outdir,errcode,errmsg] = cmig_rawqc_bids(participant_id,session_id,inp
 %     retry the failed scans and keep the failure record in the status file
 %
 % Created:  02/24/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 12/01/2026 by Don Hagler
+% Prev Mod: 12/01/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -230,6 +233,7 @@ function parms = check_parms(participant_id,session_id,input_rootdir,output_root
     'cleanup_flag',true,[false true],...
   ...
     'export_flag',true,[false true],...
+    'tmp_rootdir',[],[],...
     'mgz_flag',false,[false true],...
     'verbose',false,[false true],...
     'forceflag',false,[false true],...
@@ -315,6 +319,10 @@ function parms = check_parms(participant_id,session_id,input_rootdir,output_root
   parms.outdir = sprintf('%s/%s/%s/%s',...
     parms.output_rootdir,parms.participant_id,parms.session_id,parms.modality);
   parms.tmpdir = sprintf('%s/autoQC',parms.outdir);
+  if ~isempty(parms.tmp_rootdir)
+    parms.tmpdir = sprintf('%s/%s_%s_%s_%s/autoQC',parms.tmp_rootdir,...
+      parms.participant_id,parms.session_id,mfilename,parms.modality);
+  end
   % NOTE: extension of the intermediate volumes, from mgz_flag. Uncompressed by
   %   default: gzip costs time on every write and every read and saves nothing
   %   on files cleanup_flag deletes. Set mgz_flag with cleanup_flag = 0, where

@@ -1,5 +1,5 @@
-function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_atl_fail,fvox_miss_fail] = cmig_reg_T1w_to_atlas(fname_in,varargin)
-%function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_atl_fail,fvox_miss_fail] = cmig_reg_T1w_to_atlas(fname_in,[options])
+function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_atl_fail,fvox_miss_fail,reason_fail,rot_fail] = cmig_reg_T1w_to_atlas(fname_in,varargin)
+%function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_atl_fail,fvox_miss_fail,reason_fail,rot_fail] = cmig_reg_T1w_to_atlas(fname_in,[options])
 %
 % Required Input:
 %   fname_in: full path file name of T1-weighted image volume (mgz format)
@@ -19,6 +19,20 @@ function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_
 %    if atlas_mask_flag=1 and atlas_flag=0
 %      will perform registration to atlas to derive mask but not resample to atlas
 %    {default = 1}
+%  'min_corr_atl': minimum correlation with atlas for registration to succeed
+%    {default = 0.3}
+%  'max_fvox_miss': maximum fraction of brain voxels missing after
+%     registration for it to succeed
+%    {default = 0.001}
+%  'max_corr_atl_rot': correlation with atlas below which the rotation
+%     limits (min_pitch_atl, max_roll_atl, max_yaw_atl) apply
+%    {default = 0.45}
+%  'min_pitch_atl': minimum rotation about x (degrees) of registration matrix
+%    {default = -25}
+%  'max_roll_atl': maximum absolute rotation about y (degrees)
+%    {default = 15}
+%  'max_yaw_atl': maximum absolute rotation about z (degrees)
+%    {default = 15}
 %
 % Output:
 %   fname_out: full path file name of output volume
@@ -31,14 +45,14 @@ function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_
 %   fvox_miss: fraction of brain voxels missing, for the registration applied
 %   corr_atl_fail: corr_atl of the failed registration (NaN if not failed)
 %   fvox_miss_fail: fvox_miss of the failed registration (NaN if not failed)
+%   reason_fail: reason registration failed: 'correlation', 'missing voxels',
+%     or 'rotation' (more than one joined by ', '; NaN if not failed)
+%   rot_fail: [pitch roll yaw] rotations (degrees) about x, y, and z
+%     of the failed registration (NaN if not failed)
 %
 % Created:  08/07/2025 by Don Hagler
-% Prev Mod: 08/13/2025 by Don Hagler
-% Prev Mod: 08/14/2025 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Prev Mod: 10/26/2026 by Don Hagler
-% Last Mod: 10/30/2026 by Don Hagler
+% Prev Mod: 10/30/2026 by Don Hagler
+% Last Mod: 12/09/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -48,7 +62,7 @@ function [fname_out,fname_mask,M_atl_to_subj,reg_failed,corr_atl,fvox_miss,corr_
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 fname_out = []; fname_mask = []; M_atl_to_subj = []; reg_failed = []; corr_atl = []; fvox_miss = [];
-corr_atl_fail = NaN; fvox_miss_fail = NaN;
+corr_atl_fail = NaN; fvox_miss_fail = NaN; reason_fail = NaN; rot_fail = NaN;
 if ~mmil_check_nargs(nargin,1), return; end
 
 % check input parameters
@@ -58,7 +72,7 @@ parms = check_input(fname_in,varargin);
 fname_mask_init = init_brain_mask(fname_in,parms);
 
 % register volumes
-[M_atl_to_subj,fname_atlas_res,fname_atlas_mask_res,fname_mask,reg_failed,corr_atl,fvox_miss,parms] = register_volumes(fname_in,fname_mask_init,parms);
+[M_atl_to_subj,fname_atlas_res,fname_atlas_mask_res,fname_mask,reg_failed,corr_atl,fvox_miss,reason_fail,rot_fail,parms] = register_volumes(fname_in,fname_mask_init,parms);
 
 % resample volumes
 [fname_out,fname_mask,M_atl_to_subj] = resample_volumes(fname_in,fname_mask,fname_atlas_res,fname_atlas_mask_res,M_atl_to_subj,parms);
@@ -93,6 +107,10 @@ function parms = check_input(fname_in,options)
     'reg_atl_niters',2,[1,10],...
     'min_corr_atl',0.3,[0.01,0.99],...
     'max_fvox_miss',0.001,[0.0001,0.99],...
+    'max_corr_atl_rot',0.45,[0.01,0.99],...
+    'min_pitch_atl',-25,[-180,180],...
+    'max_roll_atl',15,[0,180],...
+    'max_yaw_atl',15,[0,180],...
   });
   
   if ~exist(fname_in,'file'), error('file %s not found',fname_in); end
@@ -117,14 +135,30 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [M_atl_to_subj,fname_atlas_res,fname_atlas_mask_res,fname_mask,reg_failed,corr_atl,fvox_miss,parms] = register_volumes(fname_in,fname_mask_init,parms);
+function [M_atl_to_subj,fname_atlas_res,fname_atlas_mask_res,fname_mask,reg_failed,corr_atl,fvox_miss,reason_fail,rot_fail,parms] = register_volumes(fname_in,fname_mask_init,parms);
   M_atl_to_subj = []; fname_mask = []; reg_failed = NaN; fname_atlas_res = []; fname_atlas_mask_res = [];
+  corr_atl = NaN; fvox_miss = NaN; reason_fail = NaN; rot_fail = NaN;
   if parms.atlas_flag || parms.atlas_mask_flag
     % registration to atlas
     [M_atl_to_subj,fname_atlas_mask,fname_atlas_res,fname_atlas_mask_res] = reg_to_atlas(fname_in,parms);
     % check registration to atlas
     [reg_failed,corr_atl,fvox_miss] = check_atlas_reg(M_atl_to_subj,fname_in,fname_mask_init,fname_atlas_res,parms);
+    reasons = {};
+    if corr_atl < parms.min_corr_atl, reasons{end+1} = 'correlation'; end
+    if fvox_miss > parms.max_fvox_miss, reasons{end+1} = 'missing voxels'; end
+    % rotation check here, not in check_atlas_reg, which caches reg_failed
+    [pitch,roll,yaw] = calc_reg_angles(M_atl_to_subj);
+    if ~reg_failed && corr_atl < parms.max_corr_atl_rot &&...
+       (pitch < parms.min_pitch_atl || abs(roll) > parms.max_roll_atl ||...
+        abs(yaw) > parms.max_yaw_atl)
+      fprintf('%s: WARNING: registration to atlas rotated (pitch %0.1f, roll %0.1f, yaw %0.1f deg) with correlation %0.3f\n',...
+        mfilename,pitch,roll,yaw,corr_atl);
+      reg_failed = 1;
+      reasons{end+1} = 'rotation';
+    end
     if reg_failed
+      reason_fail = strjoin(reasons,', ');
+      rot_fail = [pitch roll yaw];
       fprintf('%s: WARNING: registration to atlas failed... setting atlas_flag = 0\n',mfilename);
       parms.atlas_flag = 0;
       % use initial mask instead of atlas reg derived mask
@@ -137,6 +171,17 @@ function [M_atl_to_subj,fname_atlas_res,fname_atlas_mask_res,fname_mask,reg_fail
     fname_mask = fname_mask_init;
     M_atl_to_subj = eye(4);
   end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [pitch,roll,yaw] = calc_reg_angles(M)
+  % rotations (degrees) about x, y, and z of the rotation nearest M(1:3,1:3)
+  [U,~,V] = svd(M(1:3,1:3));
+  R = U*V';
+  pitch = atan2d(R(3,2),R(3,3));
+  roll = asind(-R(3,1));
+  yaw = atan2d(R(2,1),R(1,1));
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

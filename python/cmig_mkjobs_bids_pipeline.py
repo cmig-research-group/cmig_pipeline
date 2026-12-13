@@ -30,13 +30,18 @@ Prev mod: 11/14/2026 by Don Hagler
 Prev mod: 11/26/2026 by Don Hagler
 Prev mod: 11/28/2026 by Don Hagler
 Prev mod: 11/30/2026 by Don Hagler
-Last mod: 12/01/2026 by Don Hagler
+Prev mod: 12/01/2026 by Don Hagler
+Prev mod: 12/09/2026 by Don Hagler
+Prev mod: 12/10/2026 by Don Hagler
+Last mod: 12/11/2026 by Don Hagler
 
 With local_tmp_flag 1 (opts; --local_tmp_flag), the job script of a script
 with tmp_arg runs its command through bash/cmig_local_tmp.bash (copied into
 the batchdir), which puts the modules' temporary directories in a per-job
 folder on node-local disk where there is room, passing it as the script's
-tmp_arg option, and removes it at the end.
+tmp_arg option, and removes it at the end; local_tmp_max_jobs (opts;
+--local_tmp_max_jobs) sets the wrapper's --max_jobs, the local-tmp jobs a
+node takes at most (the wrapper's default where not given).
 """
 
 import argparse
@@ -325,6 +330,8 @@ SCRIPT_CONFIG = {
         'status_files': [
             ('postqc_rootdir', '{pid}/{sid}/fmap/{pid}_{sid}_desc-postqc_status.tsv'),
         ],
+        # the module names a single acq type in its status file (acq-<acq>_)
+        'acq_status': 1,
         'dir_args': ['proc_rootdir', 'fsurf_rootdir', 'postqc_rootdir'],
         'output_rootdir_from': 'postqc_rootdir',
         'extra_args': ['acq_types', 'cleanup_flag', 'compiled_flag', 'reproducible_flag'],
@@ -392,6 +399,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'rawqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
     },
     'cmig_rawqc_bids_dwi': {
         'scan_dir_arg': 'raw_rootdir',
@@ -403,6 +411,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'rawqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
     },
     'cmig_rawqc_bids_fmap': {
         'scan_dir_arg': 'raw_rootdir',
@@ -414,6 +423,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'rawqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
     },
     'cmig_rawqc_bids_func': {
         'scan_dir_arg': 'raw_rootdir',
@@ -425,6 +435,7 @@ SCRIPT_CONFIG = {
         'output_rootdir_from': 'rawqc_rootdir',
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
     },
     'cmig_pipeline_bids_rawqc': {
         'scan_dir_arg': 'raw_rootdir',
@@ -444,6 +455,7 @@ SCRIPT_CONFIG = {
         'extra_args': ['cleanup_flag', 'compiled_flag', 'reproducible_flag', 'pc_flag',
                        'exclude_noncompliant_flag'],
         'mrt_flag': 1,
+        'tmp_arg': 'tmp_rootdir',
         # the merge is the only step whose inputs are other modules' output, so
         # it is the only one this notices. The rest waits for Airflow
         'stale_check': {
@@ -542,6 +554,9 @@ _STEP_TABLE = [
 STALE_STEPS = dict((name, {'status': status, 'inputs': inputs, 'delete': delete})
                    for name, status, inputs, delete in _STEP_TABLE)
 STEP_ORDER = [row[0] for row in _STEP_TABLE]
+# {(dir_key, subpath template as in the configs): step}
+STATUS_STEPS = dict(((d, t.replace('{p}', '{pid}/{sid}').replace('{s}', '{pid}_{sid}')), n)
+                    for n, (d, t), _, _ in _STEP_TABLE)
 # cmig_pipeline_bids's options that skip a step (0: skipped)
 PIPELINE_SKIP_FLAGS = {'fsurf_flag': 'fsurf', 'analyze_anat_flag': 'analyze_anat',
                        'postqc_anat_flag': 'postqc_anat', 'postqc_fsurf_flag': 'postqc_fsurf'}
@@ -635,6 +650,21 @@ def step_ok(name, pid, sid, dirs):
     fstatus = _step_path(name, pid, sid, dirs)
     status = cmig_write_status.read_status(fstatus) if fstatus else None
     return bool(status) and (status.get('errcode') or '').strip() == '0'
+
+
+def _input_failed(name, pid, sid, dirs):
+    """True where an input step of a STALE_STEPS step (None: False) has a
+    status with errcode other than 0, or has none and an input of its own
+    failed: the pipeline then skips the step."""
+    for inp in (STALE_STEPS[name]['inputs'] if name else []):
+        fstatus = _step_path(inp, pid, sid, dirs)
+        status = cmig_write_status.read_status(fstatus) if fstatus else None
+        if status is None:
+            if _input_failed(inp, pid, sid, dirs):
+                return True
+        elif (status.get('errcode') or '').strip() != '0':
+            return True
+    return False
 
 
 def step_current(name, pid, sid, dirs, opts=None):
@@ -738,7 +768,8 @@ def _step_status_entry(name):
 
 def _status_files(config, tasks, opts, pid=None, sid=None, dirs=None):
     """The config's status files for one session, func ones included where
-    _func_included() and dwi ones where _dwi_included(); without a postqc fmap
+    _func_included() and dwi ones where _dwi_included(); with acq_status and
+    one acq type in opts acq_types, its acq entity; without a postqc fmap
     one where cmig_pipeline_bids skips that step (no processed and no usable
     field map of that acq type); first, the modality_status ones of the
     modalities in rawdata."""
@@ -749,6 +780,12 @@ def _status_files(config, tasks, opts, pid=None, sid=None, dirs=None):
                   if os.path.isdir(os.path.join(dirs['raw_rootdir'], pid, sid, mod))]
     skipped = set(_step_status_entry(n) for n in _skipped_steps(config, opts))
     files += [f for f in config['status_files'] if tuple(f) not in skipped]
+    acq_types = (opts or {}).get('acq_types')
+    if isinstance(acq_types, str):
+        acq_types = acq_types.split()
+    if config.get('acq_status') and acq_types and len(acq_types) == 1:
+        files = [(k, t.replace('_desc-', '_acq-{0}_desc-'.format(acq_types[0]), 1))
+                 for k, t in files]
     have_dirs = bool(dirs and dirs.get('proc_rootdir') and dirs.get('raw_rootdir'))
     groups = []
     if _func_included(config, tasks, opts):
@@ -1057,19 +1094,22 @@ def _paired_fmaps(raw_rootdir, pid, sid, rows):
     return paired
 
 
-def _selection_changed(name, pid, sid, dirs):
+def _selection_changed(name, pid, sid, dirs, no_status=False):
     """Why a proc step's scans from the current rawdata scans.tsv differ from
     those its output sidecars record, or '': (file stem, SeriesInstanceUID)
     pairs (a renamed run is a change). Compared only where scans.tsv changed
-    after the step started."""
+    after the step started; no_status (outputs but no status file) compares
+    without that test, and only where output sidecars exist."""
     raw, proc = dirs.get('raw_rootdir'), dirs.get('proc_rootdir')
-    fstatus = _step_path(name, pid, sid, dirs)
-    started = cmig_write_status.status_time(fstatus, 'startdate')
     fscans = _scans_path(raw or '', pid, sid)
-    if not raw or not proc or started is None or not os.path.isfile(fscans):
+    if not raw or not proc or not os.path.isfile(fscans):
         return ''
-    if datetime.datetime.fromtimestamp(os.path.getmtime(fscans)) <= started:
-        return ''
+    if not no_status:
+        fstatus = _step_path(name, pid, sid, dirs)
+        started = cmig_write_status.status_time(fstatus, 'startdate')
+        if started is None or \
+                datetime.datetime.fromtimestamp(os.path.getmtime(fscans)) <= started:
+            return ''
     rows = _read_scans(raw, pid, sid)
     if name == 'proc_anat':
         from cmig_select_bids_dwi_runs import pick
@@ -1096,11 +1136,12 @@ def _selection_changed(name, pid, sid, dirs):
                       for k in ('up_nifti', 'up_nifti2', 'down_nifti') if sel.get(k))
         except (NotProcessable, OSError, ValueError, KeyError):
             now = set()
+        # the reverse field map: dir-AP, or dir-PA for an AP dwi
         then = (_proc_pairs(proc, pid, sid, 'dwi', ('_dwi.json',)) |
-                _proc_pairs(proc, pid, sid, 'fmap', ('_epi.json',), 'acq-dwi_dir-AP_'))
+                _proc_pairs(proc, pid, sid, 'fmap', ('_epi.json',), 'acq-dwi_dir-'))
     else:
         return ''
-    if now == then:
+    if now == then or (no_status and not then):
         return ''
     added = set(n for n, _ in now - then)
     removed = set(n for n, _ in then - now)
@@ -1109,7 +1150,8 @@ def _selection_changed(name, pid, sid, dirs):
     added, removed = sorted(added - removed), sorted(removed - added)
     parts = [label + ' ' + ' '.join(names) for label, names in
              (('now', added), ('was', removed), ('other series', moved)) if names]
-    return 'scans.tsv selection changed: ' + '; '.join(parts)
+    return ('scans.tsv selection changed' + (' (no status)' if no_status else '') +
+            ': ' + '; '.join(parts))
 
 
 def _events_copy_newer(pid, sid, dirs, task, fstatus):
@@ -1190,7 +1232,8 @@ def _find_stale_steps(pid, sid, dirs, config, opts, tasks):
     In run order, a step the job runs is stale where (i) an input step with
     errcode 0 ran after it started, (ii) for analyze_func, an events copy in
     proc func/ was made after it started, (iii) for a proc step, its scans
-    from the current scans.tsv differ from those it processed, or (iv) an
+    from the current scans.tsv differ from those it processed (with no status
+    file too, where its output sidecars record them), or (iv) an
     input step the job also runs is stale (the cascade, which also takes a
     step with outputs but no status file). Steps the job does not run are
     neither compared nor deleted."""
@@ -1225,6 +1268,11 @@ def _find_stale_steps(pid, sid, dirs, config, opts, tasks):
                 if why:
                     hit = (why, 'scans.tsv', '', cmig_write_status.status_time(
                         fstatus, 'startdate'))
+        elif name in ('proc_anat', 'proc_func', 'proc_dwi'):
+            # outputs without a status: stale only where the selection changed
+            why = _selection_changed(name, pid, sid, dirs, no_status=True)
+            if why:
+                hit = (why, 'scans.tsv', '', '')
         if hit:
             stale_names.add(name)
             reason, inp, ran, started = hit
@@ -1374,9 +1422,10 @@ def _check_session_status(pid, sid, dirs, config, opts=None, delay_flags=None):
     """Return (status, errmsg, failed_entry), one of four answers.
 
     stale   — an input ran after the output that read it
-    failed  — every expected status file is there and one carries errcode != 0
+    failed  — no group has work left and one carries errcode != 0
     done    — every expected status file is there with errcode == 0
-    pending — a status file is missing, so there is work left
+    pending — a status file is missing, so there is work left (in the
+              pipeline, not one of a step skipped for a failed input)
 
     stale is tested first, so a session that is both stale and failed gets a
     job rather than sitting in the failure report: the failure is usually an
@@ -1462,10 +1511,13 @@ def _check_session_status(pid, sid, dirs, config, opts=None, delay_flags=None):
         return 'stale', stale['why'], stale
 
     n_ok = 0
+    any_pending = False
+    first_failed = None
     for group in groups:
         n_expected = 0
         n_group_ok = 0
         n_present = 0
+        n_blocked = 0
         failed_entry = None
         failed_errmsg = None
         for dir_key, subpath_tmpl, tsk in group:
@@ -1476,6 +1528,12 @@ def _check_session_status(pid, sid, dirs, config, opts=None, delay_flags=None):
             fpath = os.path.join(rootdir, subpath_tmpl.format(pid=pid, sid=sid, task=tsk))
             status = cmig_write_status.read_status(fpath)
             if status is None:
+                # a pipeline step whose input failed is skipped, so its
+                #   absent status is no work left
+                if config.get('stale_steps') == 'pipeline' and \
+                        _input_failed(STATUS_STEPS.get((dir_key, subpath_tmpl)),
+                                      pid, sid, dirs):
+                    n_blocked += 1
                 continue
             n_present += 1
             errcode = int(status.get('errcode', -1))
@@ -1490,11 +1548,19 @@ def _check_session_status(pid, sid, dirs, config, opts=None, delay_flags=None):
         # every task in the group must have succeeded: a session whose sst
         # output is gone has work left, whatever its other tasks did. A group
         # with one absent is pending rather than failed, so the job is made
-        # without the deletes errflag does for a failure
+        # without the deletes errflag does for a failure; any pending group
+        # makes the session pending, so a failure in one group does not hide
+        # work left in another
         if n_expected and n_group_ok == n_expected:
             n_ok += 1
-        elif n_present == n_expected and failed_entry is not None:
-            return 'failed', failed_errmsg, failed_entry
+        elif n_present + n_blocked < n_expected:
+            any_pending = True
+        elif failed_entry is not None and first_failed is None:
+            first_failed = (failed_errmsg, failed_entry)
+    if any_pending:
+        return 'pending', None, None
+    if first_failed:
+        return 'failed', first_failed[0], first_failed[1]
     if groups and n_ok == len(groups):
         return 'done', None, None
     return 'pending', None, None
@@ -1553,12 +1619,16 @@ def copy_local_tmp_script(dirname):
 
 def _local_tmp_line(fpath, config, opts):
     """The job script's line that runs its command through the local tmp
-    wrapper (copied into the job's directory), or '' where local_tmp_flag is
-    not 1 or the script takes no tmp_arg. Raises ValueError."""
+    wrapper (copied into the job's directory), with --max_jobs where opts
+    give local_tmp_max_jobs, or '' where local_tmp_flag is not 1 or the
+    script takes no tmp_arg. Raises ValueError."""
     if not opts.get('local_tmp_flag') or not config.get('tmp_arg'):
         return ''
     dst = copy_local_tmp_script(os.path.dirname(os.path.abspath(fpath)))
-    return 'bash {0} --tmp_arg {1} -- \\\n'.format(dst, config['tmp_arg'])
+    max_jobs = ''
+    if opts.get('local_tmp_max_jobs'):
+        max_jobs = ' --max_jobs {0}'.format(int(opts['local_tmp_max_jobs']))
+    return 'bash {0} --tmp_arg {1}{2} -- \\\n'.format(dst, config['tmp_arg'], max_jobs)
 
 
 def _write_deletions(f, delete_dirs):
@@ -1830,7 +1900,7 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
               mrtdir_target=DEFAULT_MRTDIR_TARGET, pydir=DEFAULT_PYDIR,
               python_cmd=DEFAULT_PYTHON_CMD, stale_flag=1, image=None,
               image_binds=None, fs_license=None, dataset_name=None,
-              matlab_addpath=None, local_tmp_flag=0):
+              matlab_addpath=None, local_tmp_flag=0, local_tmp_max_jobs=None):
     """The job options make_session_job writes into a job script, and
     stale_flag, which it reads itself. With image (a singularity image file
     of the CMIG BIDS app), the job runs the script in it through run.py;
@@ -1841,7 +1911,8 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
     absolute and must exist. dwi_n_cpus, a number or 'nproc' (the job script
     takes it from nproc, the CPUs the job may use). local_tmp_flag 1: the
     job of a script with tmp_arg runs through cmig_local_tmp.bash (modules'
-    temporary directories on node-local disk where there is room). Raises
+    temporary directories on node-local disk where there is room);
+    local_tmp_max_jobs, its --max_jobs (a positive number). Raises
     ValueError."""
     if image:
         image = os.path.abspath(image)
@@ -1851,6 +1922,15 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
         fs_license = os.path.abspath(fs_license)
         if not os.path.isfile(fs_license):
             raise ValueError(f'FreeSurfer license not found: {fs_license}')
+    if local_tmp_max_jobs is not None and str(local_tmp_max_jobs).strip() != '':
+        try:
+            local_tmp_max_jobs = int(local_tmp_max_jobs)
+        except (TypeError, ValueError):
+            local_tmp_max_jobs = 0
+        if local_tmp_max_jobs < 1:
+            raise ValueError('local_tmp_max_jobs: a positive number')
+    else:
+        local_tmp_max_jobs = None
     if dwi_n_cpus is not None and dwi_n_cpus != NPROC_VALUE:
         try:
             dwi_n_cpus = int(dwi_n_cpus)
@@ -1880,6 +1960,7 @@ def make_opts(gradunwarp_flag=2, cleanup_flag=1, task=None, acq_types=None,
         image_binds=image_binds, fs_license=fs_license,
         dataset_name=dataset_name, matlab_addpath=matlab_addpath,
         local_tmp_flag=int(local_tmp_flag or 0),
+        local_tmp_max_jobs=local_tmp_max_jobs,
     )
 
 
@@ -2171,6 +2252,7 @@ def cmig_mkjobs_bids_pipeline(
     python_cmd=DEFAULT_PYTHON_CMD,
     matlab_addpath=None,
     local_tmp_flag=0,
+    local_tmp_max_jobs=None,
     newflag=True,
     errflag=0,
     max_jobs=None,
@@ -2406,7 +2488,8 @@ def cmig_mkjobs_bids_pipeline(
             mrtdir_target=mrtdir_target, pydir=pydir, python_cmd=python_cmd,
             stale_flag=stale_flag, image=image, image_binds=image_binds,
             fs_license=fs_license, dataset_name=dataset_name,
-            matlab_addpath=matlab_addpath, local_tmp_flag=local_tmp_flag)
+            matlab_addpath=matlab_addpath, local_tmp_flag=local_tmp_flag,
+            local_tmp_max_jobs=local_tmp_max_jobs)
     except ValueError as e:
         print(f'ERROR: {e}', file=sys.stderr)
         sys.exit(1)
@@ -2637,6 +2720,10 @@ def parse_args():
                         help='1: the jobs of a script with temporary directories put '
                              'them in a per-job folder on node-local disk where there '
                              'is room ({0}) (default: %(default)s)'.format(LOCAL_TMP_SCRIPT))
+    parser.add_argument('--local_tmp_max_jobs', type=int, default=None,
+                        help='With --local_tmp_flag 1, the local-tmp jobs a node takes '
+                             'at most (--max_jobs of {0}; default: its own)'.format(
+                                 LOCAL_TMP_SCRIPT))
     parser.add_argument('--python_cmd', default=DEFAULT_PYTHON_CMD,
                         help='Python the job scripts run, e.g. the cmig_python3 '
                              'wrapper of the python singularity image (default: '
@@ -2752,6 +2839,7 @@ def main():
         python_cmd=args.python_cmd,
         matlab_addpath=args.matlab_addpath,
         local_tmp_flag=args.local_tmp_flag,
+        local_tmp_max_jobs=args.local_tmp_max_jobs,
         newflag=bool(args.newflag),
         errflag=args.errflag,
         max_jobs=args.max_jobs,

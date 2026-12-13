@@ -30,10 +30,8 @@ function b0_unwarp_indicator = cmig_get_b0_unwarp_indicator(fnames_data,fnames_i
 %     if indeterminate (no B0UnwarpApplied and no fmap directory)
 %
 % Created:  07/10/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Last Mod: 10/01/2026 by Don Hagler
+% Prev Mod: 10/01/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 b0_unwarp_indicator = NaN;
@@ -70,7 +68,8 @@ end
 fmap_dir = sprintf('%s/%s/%s/fmap',proc_rootdir,participant_id,session_id);
 % no fmap directory: the proc tree says nothing about unwarping
 if ~exist(fmap_dir,'dir'), return; end
-dlist = dir(sprintf('%s/*_acq-%s_desc-AP*PA*_B0dx.nii.gz',fmap_dir,acq_type));
+dlist = [dir(sprintf('%s/*_acq-%s_desc-AP*PA*_B0dx.nii.gz',fmap_dir,acq_type));...
+         dir(sprintf('%s/*_acq-%s_desc-PA*AP*_B0dx.nii.gz',fmap_dir,acq_type))];
 b0_unwarp_indicator = double(~isempty(dlist));
 
 return;

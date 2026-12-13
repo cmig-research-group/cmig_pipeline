@@ -18,7 +18,8 @@ Options:
       with --batch: write the skipped table here instead of to stdout
 
 A session can be processed when it has the INPUTS (an sMRI T1w or T2w, an input DWI and
-an AP field map) and cmig_select_bids_dwi_runs.py can choose its runs. The skipped table has one row
+an acq-dwi field map, dir-AP or dir-PA) and cmig_select_bids_dwi_runs.py can choose its runs
+(with a field map of opposite polarity to the DWI). The skipped table has one row
 per session that cannot: participant_id, session_id, one 1/0 column per input (1 =
 present) and the selection problem. make_dwi_jobs.py writes it as skipped.tsv in the
 batch folder.
@@ -26,7 +27,8 @@ batch folder.
 Created:  10/05/2026 by Diliana Pecheva
 Prev mod: 10/06/2026 by Diliana Pecheva
 Prev mod: 11/02/2026 by Don Hagler
-Last mod: 11/11/2026 by Don Hagler
+Prev mod: 11/11/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 
 Renamed from check_dwi_inputs.py (abcd_preproc 81210b9)
 """
@@ -42,7 +44,7 @@ from cmig_select_bids_dwi_runs import NotProcessable, select_runs
 INPUTS = {
     "t1w_or_t2w": ("smri_dir", ["anat/*_desc-preproc_T1w.nii*", "anat/*_desc-preproc_T2w.nii*"]),
     "dwi": ("in_dir", ["dwi/*_run-*_dwi.nii*"]),
-    "reverse_pe": ("in_dir", ["fmap/*_acq-dwi_dir-AP_*_epi.nii*"]),
+    "reverse_pe": ("in_dir", ["fmap/*_acq-dwi_dir-*_epi.nii*"]),
 }
 SKIPPED_COLUMNS = ["participant_id", "session_id"] + list(INPUTS) + ["selection"]
 
@@ -60,20 +62,20 @@ def input_presence(in_dir, smri_dir, sub, ses):
             for name, (root, pats) in INPUTS.items()}
 
 
-def selection_problem(in_dir, sub, ses):
+def selection_problem(in_dir, sub, ses, dwi_dir="any"):
     """Why cmig_select_bids_dwi_runs.py cannot choose runs for the session, or "" if it can."""
     try:
-        select_runs(os.path.join(in_dir, sub, ses))
+        select_runs(os.path.join(in_dir, sub, ses), dwi_dir)
         return ""
     except (NotProcessable, OSError, ValueError, KeyError) as err:
         return str(err)
 
 
-def input_check(in_dir, smri_dir, sub, ses):
+def input_check(in_dir, smri_dir, sub, ses, dwi_dir="any"):
     """(input_presence, selection_problem) of one session; the run selection is only
-    tried when the DWI and field map are present."""
+    tried when the DWI and field map are present; dwi_dir as select_runs."""
     have = input_presence(in_dir, smri_dir, sub, ses)
-    sel = selection_problem(in_dir, sub, ses) if have["dwi"] and have["reverse_pe"] else ""
+    sel = selection_problem(in_dir, sub, ses, dwi_dir) if have["dwi"] and have["reverse_pe"] else ""
     return have, sel
 
 

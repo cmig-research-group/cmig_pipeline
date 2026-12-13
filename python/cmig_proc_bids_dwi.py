@@ -12,22 +12,24 @@ Usage:
       --raw_rootdir DIR --output_rootdir DIR [--proc_anat_rootdir DIR]
       [--fs_license FILE] [--n_cpus N] [--output_res MM]
       [--output_size XxYxZ] [--output_orientation XYZ] [--max_rotation DEG]
-      [--proc_dir DIR] [--cleanup_flag 0|1] [--forceflag 0|1]
+      [--proc_dir DIR] [--dwi_dir any|PA|AP] [--cleanup_flag 0|1]
+      [--forceflag 0|1]
 
 Outputs, in {output_rootdir}/{participant_id}/{session_id}/:
   dwi/   the processed dwi series (run-NN_desc-preproc_dwi, with .bval, .bvec,
          .json, and run-NN_desc-motion_timeseries.tsv), and the status file
          {pid}_{sid}_desc-proc_status.tsv
-  fmap/  the B0dx displacement field (.nii.gz, .json) and the corrected AP
-         field map (desc-preproc_epi)
+  fmap/  the B0dx displacement field (.nii.gz, .json) and the corrected
+         reverse field map (desc-preproc_epi; dir-AP, or dir-PA for an AP dwi)
   dwi/proc_dwi/ (or {proc_dir}/{pid}_{sid}_proc_dwi with --proc_dir)
          intermediate files and logs; with cleanup_flag 1, deleted after a
          session whose outputs pass the check, once its benchmark/stages.tsv
          is printed (TORTOISE's version and the field map's volume and shell
          counts are in the dwi sidecar)
 
-A session that cannot be processed (no usable dwi run, field map or sMRI) is
-not run; its status file reports errcode 1 and the reason.
+A session that cannot be processed (no usable dwi run, field map of opposite
+polarity or sMRI, or a dwi not of --dwi_dir's direction) is not run; its status
+file reports errcode 1 and the reason.
 
 The tools (FSL, FreeSurfer, ANTs, c3d, TORTOISE, Synb0-DISCO) come from the
 environment, as the CMIG BIDS app image sets it; GRADIENT_DISTORTION_FIELDS_DIR
@@ -37,7 +39,8 @@ Created:  11/02/2026 by Don Hagler
 Prev mod: 11/02/2026 by Don Hagler
 Prev mod: 11/06/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
-Last mod: 11/12/2026 by Don Hagler
+Prev mod: 11/12/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 
 Based on bids_app.py, by Diliana Pecheva (abcd_preproc 81210b9)
 """
@@ -98,6 +101,9 @@ def build_parser():
                         help='folder for the intermediate files, in a session subfolder '
                              '{pid}_{sid}_proc_dwi (e.g. a job\'s local scratch); default: '
                              'dwi/proc_dwi/ in the session\'s output folder')
+    parser.add_argument('--dwi_dir', default='any', choices=['any', 'PA', 'AP'],
+                        help='expected phase-encode direction of the main dwi; a dwi of '
+                             'the other direction is refused (default: %(default)s)')
     parser.add_argument('--cleanup_flag', type=int, default=1, choices=[0, 1],
                         help='1: after a session whose outputs pass the check, print '
                              'benchmark/stages.tsv and delete the intermediate folder '
@@ -118,7 +124,8 @@ def run(args):
         proc_anat_rootdir=args.proc_anat_rootdir, fs_license=args.fs_license,
         n_cpus=args.n_cpus, output_res=args.output_res, output_size=args.output_size,
         output_orientation=args.output_orientation, max_rotation=args.max_rotation,
-        proc_dir=args.proc_dir, cleanup_flag=args.cleanup_flag, forceflag=args.forceflag)
+        proc_dir=args.proc_dir, dwi_dir=args.dwi_dir, cleanup_flag=args.cleanup_flag,
+        forceflag=args.forceflag)
 
 
 def _now():
@@ -193,7 +200,8 @@ def _print_stages(bench_tsv):
 def proc_dwi(participant_id, session_id, raw_rootdir, output_rootdir,
              proc_anat_rootdir=None, fs_license=None, n_cpus=None,
              output_res='1.7', output_size='140x140x140', output_orientation='LAS',
-             max_rotation=MAX_ROTATION, proc_dir=None, cleanup_flag=1, forceflag=0):
+             max_rotation=MAX_ROTATION, proc_dir=None, dwi_dir='any', cleanup_flag=1,
+             forceflag=0):
     """Run cmig_proc_dwi.bash for one session, check its outputs and write the
     status file. Everything printed, the pipeline's output and errors included,
     is also written to {proc_dir}/logs/cmig_proc_bids_dwi.log; with cleanup_flag
@@ -217,7 +225,8 @@ def proc_dwi(participant_id, session_id, raw_rootdir, output_rootdir,
 
     # a session that cannot be processed gets a failed status, so the rounds
     #   count it (and stop after max_attempts) rather than resubmit it
-    have, sel = input_check(raw_rootdir, proc_anat_rootdir, participant_id, session_id)
+    have, sel = input_check(raw_rootdir, proc_anat_rootdir, participant_id, session_id,
+                            dwi_dir)
     if not processable(have, sel):
         errmsg = not_processed_msg(have, sel)
         print('cmig_proc_bids_dwi: {0} {1}: {2}'.format(participant_id, session_id, errmsg))
@@ -247,7 +256,7 @@ def proc_dwi(participant_id, session_id, raw_rootdir, output_rootdir,
             errcode, errmsg = _run_pipeline(
                 participant_id, session_id, raw_rootdir, proc_anat_rootdir,
                 output_rootdir, session_dir, proc_dir, os.path.abspath(fs_license),
-                n_cpus, output_res, output_size, output_orientation, max_rotation)
+                n_cpus, output_res, output_size, output_orientation, max_rotation, dwi_dir)
         finally:
             sys.stdout, sys.stderr = out, err
     # after the log is closed, so no open file is left in the folder deleted
@@ -260,7 +269,7 @@ def proc_dwi(participant_id, session_id, raw_rootdir, output_rootdir,
 
 def _run_pipeline(participant_id, session_id, raw_rootdir, proc_anat_rootdir,
                   output_rootdir, session_dir, proc_dir, fs_license, n_cpus, output_res,
-                  output_size, output_orientation, max_rotation):
+                  output_size, output_orientation, max_rotation, dwi_dir='any'):
     startdate = _now()
     bench_dir = os.path.join(proc_dir, 'benchmark')
     os.makedirs(bench_dir, exist_ok=True)
@@ -282,7 +291,8 @@ def _run_pipeline(participant_id, session_id, raw_rootdir, proc_anat_rootdir,
            '-o={0}'.format(output_rootdir), '--gpu=0',
            '--output_res={0}'.format(output_res), '--output_size={0}'.format(output_size),
            '--output_orientation={0}'.format(output_orientation),
-           '--fs_license={0}'.format(fs_license), '--proc_dir={0}'.format(proc_dir)]
+           '--fs_license={0}'.format(fs_license), '--proc_dir={0}'.format(proc_dir),
+           '--dwi_dir={0}'.format(dwi_dir)]
     print('cmig_proc_bids_dwi: {0}'.format(' '.join(cmd)))
     sys.stdout.flush()
     # in its own process group, so a stop reaches every tool it started; from

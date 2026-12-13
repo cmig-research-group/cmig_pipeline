@@ -65,8 +65,8 @@ function [outdir,outdir_fmap,errcode,errmsg] = cmig_proc_bids_func(participant_i
 %   errmsg: error message string (empty if no error)
 %
 % Created:  09/23/2025 by Don Hagler
-% Prev Mod: 12/01/2026 by Don Hagler
-% Last Mod: 12/02/2026 by Don Hagler
+% Prev Mod: 12/02/2026 by Don Hagler
+% Last Mod: 12/10/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -181,6 +181,7 @@ function parms = check_parms(participant_id,session_id,input_rootdir,output_root
   ... % parameters for comparing field map scans
     'vox2ras_maxdiff',1e-3,[1e-16,1],...
     'offset_maxdiff',20,[1e-16,1e16],...
+    'orient_maxdiff',1e-4,[0,1],... % direction cosines
   ...
     'correct_tags',{'B0unwarp_flag','regref_B0uw_flag',...
                     'motion_B0uw_flag','tshift_flag',...
@@ -904,9 +905,12 @@ function [ok,errmsg] = check_fmap_pair(s_for,s_rev,parms)
       parms.fmap_info(s_for).EffectiveEchoSpacing,parms.fmap_info(s_rev).EffectiveEchoSpacing);
     return;
   end
-  % check slice orientation mismatch
-  if any(parms.fmap_info(s_for).ImageOrientationPatientDICOM ~= parms.fmap_info(s_rev).ImageOrientationPatientDICOM & ...
-         ~(isnan(parms.fmap_info(s_for).ImageOrientationPatientDICOM) & isnan(parms.fmap_info(s_rev).ImageOrientationPatientDICOM)))
+  % check slice orientation mismatch, within a tolerance on the direction
+  %   cosines: Siemens XA30 pairs can have near-zero cosines (~1e-9) with
+  %   opposite signs
+  iop_for = parms.fmap_info(s_for).ImageOrientationPatientDICOM(:);
+  iop_rev = parms.fmap_info(s_rev).ImageOrientationPatientDICOM(:);
+  if any(abs(iop_for - iop_rev) > parms.orient_maxdiff | xor(isnan(iop_for),isnan(iop_rev)))
     errmsg = sprintf('ImageOrientationPatientDICOM differs for %s and %s (%s vs %s)',...
       parms.fnames_info_fmap{s_for},parms.fnames_info_fmap{s_rev},...
       strtrim(sprintf('%d ',parms.fmap_info(s_for).ImageOrientationPatientDICOM(:))),...

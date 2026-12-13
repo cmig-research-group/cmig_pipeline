@@ -15,7 +15,8 @@ Prev mod: 10/19/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/15/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
-Last mod: 11/20/2026 by Don Hagler
+Prev mod: 12/09/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 """
 
 import argparse
@@ -75,6 +76,43 @@ EXPECTED_NVOLS = {
     ('GE', 'fMRI_nBack_task', ''):     378,
     ('GE', 'dMRI',            ''):     104,
 }
+
+# the fMRI bold series types, including 'fMRI' (a bold with an unknown task)
+BOLD_SERIES = ('rsfMRI', 'fMRI_MID_task', 'fMRI_SST_task', 'fMRI_nBack_task',
+               'fMRI')
+FMRI_FM_SERIES = ('fMRI_FM_AP', 'fMRI_FM_PA', 'fMRI_FM')
+DMRI_SERIES = ('dMRI', 'dMRI_FM_AP', 'dMRI_FM_PA', 'dMRI_FM')
+# T1w and T2w are sagittal: their slices are nifti dim 1, not dim 3
+SAGITTAL_SERIES = ('T1', 'T1_NORM', 'T2', 'T2_NORM')
+
+# Expected slice counts per (manufacturer_key, series_type), each a tuple of
+#   the accepted counts
+EXPECTED_NSLICES = {}
+for _mfr in ('Siemens', 'Philips', 'GE'):
+    for _stype in BOLD_SERIES + FMRI_FM_SERIES:
+        EXPECTED_NSLICES[(_mfr, _stype)] = (60,)
+    for _stype in DMRI_SERIES:
+        EXPECTED_NSLICES[(_mfr, _stype)] = (81,)
+for _stype in SAGITTAL_SERIES:
+    EXPECTED_NSLICES[('Siemens', _stype)] = (176,)
+    EXPECTED_NSLICES[('GE', _stype)] = (204, 208)
+    EXPECTED_NSLICES[('Philips', _stype)] = (225,) if 'T1' in _stype else (256,)
+
+# per (manufacturer_key, model_key, series_type), in place of the
+#   manufacturer's (model_key from get_model_key)
+EXPECTED_NSLICES_MODEL = dict(
+    (('Philips', 'INGENIA', _stype), (80,)) for _stype in DMRI_SERIES)
+
+# the PhaseEncodingDirection of each protocol direction
+PE_DIR_POLARITY = {'AP': 'j-', 'PA': 'j'}
+# dwi and bold are acquired PA
+PE_MAIN_EXPECTED = 'j'
+# a direction token in ProtocolName, e.g. ABCD_fMRI_DistortionMap_AP
+PE_TOKEN = re.compile(r'(?:^|[_\-\s])(PA|AP)(?=$|[_\-\s,.])')
+
+# GE multiband factor: a bold series with the expected slices / this factor
+#   was saved without the multiband reconstruction
+GE_MULTIBAND_FACTOR = 6
 
 # Output TSV columns in order
 INFO_COLUMNS = [
@@ -141,7 +179,11 @@ SERIES_TYPE_TO_STEM = {
     'dMRI_FM_PA':      'dmri__fm__pa',
 }
 
-SESSION_PC_COLUMNS = SESSION_PC_COLUMNS + SESSION_EVENT_COLUMNS
+# per dwi and bold stem, the series acquired with the phase-encode polarity
+#   opposite the protocol's (read by cmig_set_imgincl_abcd)
+PE_REV_COLUMNS = [RAW + '{0}__pe__rev_count'.format(st) for st in NOFM_STEMS]
+
+SESSION_PC_COLUMNS = SESSION_PC_COLUMNS + SESSION_EVENT_COLUMNS + PE_REV_COLUMNS
 
 # the released variables that need protocol compliance alone, recreated here
 #   with the release's definitions by check_event below. The series types and
@@ -421,6 +463,8 @@ def extract_fields(meta):
         'ScanOptions':               meta.get('ScanOptions', ''),
         'ImageType':                 image_type,
         'PatientPosition':           meta.get('PatientPosition', ''),
+        'PhaseEncodingDirection':    meta.get('PhaseEncodingDirection', ''),
+        'ProtocolName':              meta.get('ProtocolName', ''),
         'AcquisitionMatrixPE':       meta.get('AcquisitionMatrixPE', ''),
         'PhaseEncodingSteps':        meta.get('PhaseEncodingSteps', ''),
         'PercentPhaseFOV':           meta.get('PercentPhaseFOV', ''),
@@ -494,16 +538,33 @@ def _fmri_task_type(scan):
     return mapping.get(task, 'fMRI')
 
 
-def get_nifti_nvols(nii_path):
-    """Return number of volumes in a NIfTI file (1 for 3D)."""
+def get_nifti_shape(nii_path):
+    """Return the shape of a NIfTI file (header only), or None."""
     try:
-        shape = nib.load(nii_path).shape
-        return shape[3] if len(shape) >= 4 else 1
+        return nib.load(nii_path).shape
     except Exception as err:
         msg = 'could not read {0}: {1}'.format(nii_path, err)
         print('{0}: WARNING: {1}'.format(APPNAME, msg))
         append_errmsg(msg, err)
         return None
+
+
+def get_nifti_nvols(nii_path, shape=None):
+    """Return number of volumes in a NIfTI file (1 for 3D), from shape if
+    given."""
+    if shape is None:
+        shape = get_nifti_shape(nii_path)
+    if shape is None:
+        return None
+    return shape[3] if len(shape) >= 4 else 1
+
+
+def get_nifti_nslices(shape, series_type=None):
+    """Return the number of slices of a shape (dim 1 for the sagittal
+    series, else dim 3), or None."""
+    if shape is None or len(shape) < 3:
+        return None
+    return shape[0] if series_type in SAGITTAL_SERIES else shape[2]
 
 
 def get_expected_nvols(manufacturer, series_type, sw_versions):
@@ -518,6 +579,43 @@ def get_expected_nvols(manufacturer, series_type, sw_versions):
     elif 'Philips' in mfr:
         return EXPECTED_NVOLS.get(('Philips', series_type))
     return None
+
+
+def get_model_key(model):
+    """The model name upper case, without MAGNETOM and '_', e.g. INGENIA."""
+    model = (model or '').upper().replace('MAGNETOM', '').replace('_', ' ')
+    return ' '.join(model.split())
+
+
+def get_expected_nslices(manufacturer, model, series_type):
+    """Return the accepted slice counts (a tuple) for this series, or None if
+    not defined."""
+    mfr = manufacturer or ''
+    for key in ('GE', 'Siemens', 'Philips'):
+        if key in mfr:
+            return EXPECTED_NSLICES_MODEL.get(
+                (key, get_model_key(model), series_type),
+                EXPECTED_NSLICES.get((key, series_type)))
+    return None
+
+
+def get_expected_ped(scan, fields, series_type):
+    """Return the expected PhaseEncodingDirection of a series, or None.
+
+    dwi and bold: j. Field maps: the direction token of ProtocolName (Siemens)
+    or, with none, of the dir entity (GE, Philips); the GE dir-PA dMRI field
+    map comes from the DTI series, so it has the dwi's.
+    """
+    if series_type in BOLD_SERIES or series_type == 'dMRI':
+        return PE_MAIN_EXPECTED
+    if series_type not in FMRI_FM_SERIES + DMRI_SERIES:
+        return None
+    if ('GE' in (fields.get('Manufacturer') or '') and
+            series_type == 'dMRI_FM_PA'):
+        return PE_MAIN_EXPECTED
+    tokens = PE_TOKEN.findall(fields.get('ProtocolName') or '')
+    pe_dir = tokens[-1] if tokens else (scan.get('dir') or '')
+    return PE_DIR_POLARITY.get(pe_dir)
 
 
 def _to_int(val):
@@ -970,7 +1068,10 @@ def build_row(pid, sid, scan, fields, result):
     manufacturer = fields.get('Manufacturer', '')
     sw_versions  = fields.get('SoftwareVersions', '')
 
-    nvols = get_nifti_nvols(scan['nii_path'])
+    info         = result['info']
+
+    shape = get_nifti_shape(scan['nii_path'])
+    nvols = get_nifti_nvols(scan['nii_path'], shape)
     nvols_str = '' if nvols is None else str(nvols)
 
     if series_type in THREE_D_SERIES:
@@ -986,6 +1087,32 @@ def build_row(pid, sid, scan, fields, result):
             if nvols > expected and compliant not in ('No', 'Bad'):
                 compliant = 'No'
 
+    # slice count; on GE, a bold with expected / multiband factor slices is a
+    #   series not reconstructed, Bad; a Bad is never changed to No
+    expected_nslices = get_expected_nslices(
+        manufacturer, fields.get('ManufacturersModelName', ''), series_type)
+    nslices = get_nifti_nslices(shape, series_type)
+    if expected_nslices and nslices is not None and \
+            nslices not in expected_nslices:
+        if ('GE' in (manufacturer or '') and series_type in BOLD_SERIES and
+                nslices == expected_nslices[0] // GE_MULTIBAND_FACTOR):
+            compliant = 'Bad'
+            info += '{0} slices: multiband not reconstructed; '.format(nslices)
+        else:
+            if compliant != 'Bad':
+                compliant = 'No'
+            info += '{0} slices, expected {1}; '.format(
+                nslices, ' or '.join(str(n) for n in expected_nslices))
+
+    # phase-encode polarity against the protocol's
+    ped = fields.get('PhaseEncodingDirection') or ''
+    expected_ped = get_expected_ped(scan, fields, series_type)
+    pe_rev = 1 if (ped and expected_ped and ped != expected_ped) else 0
+    if pe_rev:
+        if compliant != 'Bad':
+            compliant = 'No'
+        info += 'phase encoding {0}, expected {1}; '.format(ped, expected_ped)
+
     return {
         'participant_id':          pid,
         'session_id':              sid,
@@ -998,7 +1125,7 @@ def build_row(pid, sid, scan, fields, result):
         'mr_y_qc__raw__series__desc__match_indicator':  result['series_description_match'],
         'mr_y_qc__raw__series__frame_count':                nvols_str,
         'mr_y_qc__raw__series__complete_indicator':               completed,
-        'mr_y_qc__raw__series_notes':          result['info'],
+        'mr_y_qc__raw__series_notes':          info,
         'mr_y_qc__raw__series__dev_manufact':            fields.get('Manufacturer', ''),
         'mr_y_qc__raw__series__dev_model':  fields.get('ManufacturersModelName', ''),
         'mr_y_qc__raw__series__dev__sftw_ver':        fields.get('SoftwareVersions', ''),
@@ -1020,6 +1147,8 @@ def build_row(pid, sid, scan, fields, result):
         'mr_y_qc__raw__series__coil_str':                  fields.get('CoilString', ''),
         'mr_y_qc__raw__series__coil_elements':   fields.get('ReceiveCoilActiveElements', ''),
         'mr_y_qc__raw__series__coil_name':             fields.get('ReceiveCoilName', ''),
+        # not written to the series TSV; counted by write_session_pc_tsv
+        'pe_rev':                  pe_rev,
     }
 
 
@@ -1594,6 +1723,8 @@ def write_session_pc_tsv(outdir, pid, sid, rows, pair_results, raw_rootdir,
                 sess_row[RAW + stem + '__pass__protcom__nofm_count'] += 1
             if completed == 'Yes' and compliant in ('No', 'Bad'):
                 sess_row[RAW + stem + '__fail__protcom__comp_count'] += 1
+            if row.get('pe_rev'):
+                sess_row[RAW + stem + '__pe__rev_count'] += 1
         elif '__fm__' in stem:
             if compliant == 'Yes':
                 sess_row[RAW + stem + '__pass__protcom_count'] += 1

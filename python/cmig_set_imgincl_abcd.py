@@ -26,32 +26,40 @@ Criteria
 --------
 A flag is 1 when the session passes every criterion of the flag. A missing
 input value fails its test, except: a missing manual post QC score passes
-(most sessions have no manual post QC), and a missing sst coding error
-indicator passes, as in release 7.0. The GE start delay test fails only a GE
-session with a start delay min or max of 6.4 (a missing delay passes); the
-E-Prime test passes on a match or on the legacy ignore flag. The
+(most sessions have no manual post QC), a missing sst coding error
+indicator passes, as in release 7.0, and a missing phase-encode count passes
+(pc outputs from before its phase-encode check have none). The GE start
+delay test fails only a GE session with a start delay min or max of 6.4 (a
+missing delay passes); the E-Prime test passes on a match or on the legacy
+ignore flag. The
 series_count and eprime run valid_count criteria are implied by others (the
 flags are unchanged by them); they give the cause of an exclusion.
 
-  t1_series, <type>_series   mr_y_qc__raw__<type>__series_count > 0
-  t1_ok, <type>_ok           mr_y_qc__raw__<type>__ok_count > 0
-  fsurf_man, t2_man,         mr_y_qc__post__man__<fsurf|t2|dmri|fmri>_score
-    dmri_man, fmri_man         != 0 (missing passes)
-  dmri_reps                  mr_y_qc__raw__dmri__frame__ok_mean >= 103, or
+A criterion's name (CRITERIA) is its column name after the flag: the flag's
+own type is not repeated (dmri pe, tfmri__mid eprime__match), another type
+is separated by __ (t1__series, fsurf__qc).
+
+  series, t1__series         mr_y_qc__raw__<type|smri__t1>__series_count > 0
+  ok, t1__ok                 mr_y_qc__raw__<type|smri__t1>__ok_count > 0
+  fsurf__qc, qc (t2, dmri),  mr_y_qc__post__man__<fsurf|t2|dmri|fmri>_score
+    fmri__qc                   != 0 (missing passes)
+  nframe (dmri)              mr_y_qc__raw__dmri__frame__ok_mean >= 103, or
                                Philips with dmri ok_count >= 2 and 51 reps
-  dmri_b0unwarp, fmri_b0unwarp
-                             mr_y_qc__post__aut__<dmri|fmri>__b0__unwarp_indicator == 1
-  rsfmri_frames              mr_y_qc__mot__rsfmri__frame__censor_count > 375
-  <task>_eprime_match        mr_y_qc__raw__tfmri__<task>__eprime__match_indicator
+  b0__unwarp                 mr_y_qc__post__aut__<dmri|fmri>__b0__unwarp_indicator == 1
+  pe (dmri, rsfmri, tfmri)   mr_y_qc__raw__<type>__pe__rev_count == 0 (no dwi or
+                               bold of the type acquired with the phase-encode
+                               polarity opposite the protocol's; missing passes)
+  nframe (rsfmri)            mr_y_qc__mot__rsfmri__frame__censor_count > 375
+  eprime__match              mr_y_qc__raw__tfmri__<task>__eprime__match_indicator
                                == 1 or (legacy) ...__eprime__tdiff__ign_indicator == 1
-  <task>_eprime_valid        mr_y_qc__raw__tfmri__<task>__eprime__scan__run__valid_count > 0
-  <task>_ge_delay            not (GE and mr_y_tfmri__<task>__beh__start__delay_min
+  eprime__valid              mr_y_qc__raw__tfmri__<task>__eprime__scan__run__valid_count > 0
+  delay                      not (GE and mr_y_tfmri__<task>__beh__start__delay_min
                                or _max == 6.4)
-  sst_coderr                 mr_y_tfmri__sst__beh__coderr_indicator == 0 (missing passes)
-  <task>_beh_qc              mr_y_tfmri__<task>__beh__qc_indicator == 1
-  <task>_dof                 mr_y_qc__mot__tfmri__<task>_dof > 200
-  mid_trials                 mr_y_tfmri__mid__beh__trial_count == 100
-  <flag>_roi                 ROI value not missing: mr_y_smri__t1__aseg__cwm__lh_mean,
+  coderr (sst)               mr_y_tfmri__sst__beh__coderr_indicator == 0 (missing passes)
+  behav                      mr_y_tfmri__<task>__beh__qc_indicator == 1
+  dof                        mr_y_qc__mot__tfmri__<task>_dof > 200
+  trial__count (mid)         mr_y_tfmri__mid__beh__trial_count == 100
+  results                    ROI value not missing: mr_y_smri__t1__aseg__cwm__lh_mean,
                                mr_y_smri__t2__aseg__cwm__lh_mean, mr_y_rsi__rnd__at_wmean,
                                mr_y_rsfmri__corr__gpnet__def__sal_mean,
                                mr_y_tfmri__mid__arvn__aseg__cwm__lh_beta,
@@ -65,19 +73,20 @@ Outputs (in outdir)
 -------
   mr_y_qc__incl.tsv               participant_id, session_id and the 7
                                   mr_y_qc__incl__*_indicator, 0/1
-  mr_y_qc__incl_desc-criteria.tsv participant_id, session_id and, per flag,
+  mr_y_qc__incl__crit.tsv         participant_id, session_id and, per flag,
                                   one 0/1 column per criterion (1 = passes),
-                                  <flag>__<criterion>, e.g.
-                                  tfmri__mid__mid_eprime_match, then the
-                                  flag, <flag>__incl
-  imgincl_report.txt              with report_flag: per flag and criterion,
+                                  mr_y_qc__incl__crit__<flag>__<criterion>_indicator,
+                                  e.g. mr_y_qc__incl__crit__tfmri__mid__eprime__match_indicator
+  imgincl_report.txt              with report_flag: per flag and criterion
+                                  (by its name in CRITERIA),
                                   in order, the number of sessions failing
                                   it, failing it in sequence (after passing
                                   every criterion before it), failing only
                                   it, with it missing; and n included
 
 Created:  11/09/2026 by Don Hagler
-Last mod: 11/09/2026 by Don Hagler
+Prev mod: 12/11/2026 by Don Hagler
+Last mod: 12/12/2026 by Don Hagler
 """
 
 import argparse
@@ -92,7 +101,7 @@ APPNAME = 'cmig_set_imgincl_abcd'
 KEYS = ['participant_id', 'session_id']
 ROW_TABLE = 'mr_y_adm__info'
 OUT_TABLE = 'mr_y_qc__incl'
-CRITERIA_SUFFIX = '_desc-criteria'
+CRIT_TABLE = 'mr_y_qc__incl__crit'
 REPORT_NAME = 'imgincl_report.txt'
 LEGACY_SUFFIX = '_desc-legacy'
 NA_VALUES = ['', 'n/a', 'NA', 'NaN', 'nan']
@@ -129,6 +138,8 @@ def _input_tables():
         table = 'mr_y_qc__raw__' + rtype
         for suffix in ['series_count', 'ok_count']:
             tabs['{}__{}'.format(table, suffix)] = table
+        if rtype not in ('smri__t1', 'smri__t2'):
+            tabs['{}__pe__rev_count'.format(table)] = table
     tabs['mr_y_qc__raw__dmri__frame__ok_mean'] = 'mr_y_qc__raw__dmri'
     for mtype in ['fsurf', 't2', 'dmri', 'fmri']:
         table = 'mr_y_qc__post__man__' + mtype
@@ -182,8 +193,9 @@ def ge_delay(manufact, dmin, dmax):
     return (manufact != 'GE') | ((dmin != 6.4) & (dmax != 6.4))
 
 def _crit(name, cols, test, miss_pass=False):
-    """A criterion: name, input columns, test(*columns) -> bool Series;
-    miss_pass: a missing value (single input) passes, else fails."""
+    """A criterion: name (its column name after the flag, crit_column),
+    input columns, test(*columns) -> bool Series; miss_pass: a missing value
+    (single input) passes, else fails."""
     return OrderedDict([('name', name), ('cols', cols), ('test', test),
                         ('miss_pass', miss_pass)])
 
@@ -192,77 +204,88 @@ def _raw(rtype, suffix):
     return 'mr_y_qc__raw__{}__{}'.format(rtype, suffix)
 
 
-def _common_t1(stype, rtype):
-    return [_crit(stype + '_series', [_raw(rtype, 'series_count')], gt0),
-            _crit(stype + '_ok', [_raw(rtype, 'ok_count')], gt0),
-            _crit('t1_series', [_raw('smri__t1', 'series_count')], gt0),
-            _crit('t1_ok', [_raw('smri__t1', 'ok_count')], gt0)]
+def _common_t1(rtype):
+    return [_crit('series', [_raw(rtype, 'series_count')], gt0),
+            _crit('ok', [_raw(rtype, 'ok_count')], gt0),
+            _crit('t1__series', [_raw('smri__t1', 'series_count')], gt0),
+            _crit('t1__ok', [_raw('smri__t1', 'ok_count')], gt0)]
 
 
-def _man(mtype):
-    return _crit(mtype + '_man', ['mr_y_qc__post__man__{}_score'.format(mtype)],
+def _b0unwarp(mtype):
+    return _crit('b0__unwarp',
+                 ['mr_y_qc__post__aut__{}__b0__unwarp_indicator'.format(mtype)],
+                 eq1)
+
+
+def _pe(rtype):
+    return _crit('pe', [_raw(rtype, 'pe__rev_count')],
+                 lambda v: v == 0, miss_pass=True)
+
+
+def _man(mtype, own=False):
+    """own: the flag's own type, named qc, else <mtype>__qc."""
+    return _crit('qc' if own else mtype + '__qc',
+                 ['mr_y_qc__post__man__{}_score'.format(mtype)],
                  ne0, miss_pass=True)
 
 
-def _roi(flag, stype):
-    return _crit(stype + '_roi', [ROI_COLUMNS[flag][1]], notna)
+def _roi(flag):
+    return _crit('results', [ROI_COLUMNS[flag][1]], notna)
 
 
 def _tfmri(task):
     rtype = 'tfmri__' + task
     beh = 'mr_y_tfmri__{}__beh__'.format(task)
-    crits = _common_t1(task, rtype) + [
-        _crit('fmri_b0unwarp',
-              ['mr_y_qc__post__aut__fmri__b0__unwarp_indicator'], eq1),
-        _crit(task + '_eprime_match',
+    crits = _common_t1(rtype) + [
+        _b0unwarp('fmri'),
+        _pe(rtype),
+        _crit('eprime__match',
               [_raw(rtype, 'eprime__match_indicator'),
                _raw(rtype, 'eprime__tdiff__ign_indicator')], eprime_match),
-        _crit(task + '_eprime_valid',
+        _crit('eprime__valid',
               [_raw(rtype, 'eprime__scan__run__valid_count')], gt0),
-        _crit(task + '_ge_delay', [MANUFACT, beh + 'start__delay_min',
-                                   beh + 'start__delay_max'], ge_delay)]
+        _crit('delay', [MANUFACT, beh + 'start__delay_min',
+                        beh + 'start__delay_max'], ge_delay)]
     if task == 'sst':
-        crits.append(_crit('sst_coderr', [beh + 'coderr_indicator'],
+        crits.append(_crit('coderr', [beh + 'coderr_indicator'],
                            lambda v: v == 0, miss_pass=True))
-    crits += [_crit(task + '_beh_qc', [beh + 'qc_indicator'], eq1),
-              _crit(task + '_dof',
+    crits += [_crit('behav', [beh + 'qc_indicator'], eq1),
+              _crit('dof',
                     ['mr_y_qc__mot__tfmri__{}_dof'.format(task)],
                     lambda v: v > 200)]
     if task == 'mid':
-        crits.append(_crit('mid_trials', [beh + 'trial_count'],
+        crits.append(_crit('trial__count', [beh + 'trial_count'],
                            lambda v: v == 100))
-    crits += [_man('fsurf'), _man('fmri'), _roi('tfmri__' + task, task)]
+    crits += [_man('fsurf'), _man('fmri'), _roi(rtype)]
     return crits
 
 
 # per flag, the criteria in the order of the exclusion sequence (the order of
 # the release 7.0 per-flag breakdown scripts)
 CRITERIA = OrderedDict([
-    ('smri__t1', [
-        _crit('t1_series', [_raw('smri__t1', 'series_count')], gt0),
-        _crit('t1_ok', [_raw('smri__t1', 'ok_count')], gt0),
+    ('smri__t1', _common_t1('smri__t1')[:2] + [
         _man('fsurf'),
-        _roi('smri__t1', 't1')]),
-    ('smri__t2', _common_t1('t2', 'smri__t2') + [
+        _roi('smri__t1')]),
+    ('smri__t2', _common_t1('smri__t2') + [
         _man('fsurf'),
-        _man('t2'),
-        _roi('smri__t2', 't2')]),
-    ('dmri', _common_t1('dmri', 'dmri') + [
-        _crit('dmri_b0unwarp',
-              ['mr_y_qc__post__aut__dmri__b0__unwarp_indicator'], eq1),
-        _crit('dmri_reps', ['mr_y_qc__raw__dmri__frame__ok_mean',
-                            _raw('dmri', 'ok_count'), MANUFACT], dmri_reps),
+        _man('t2', own=True),
+        _roi('smri__t2')]),
+    ('dmri', _common_t1('dmri') + [
+        _b0unwarp('dmri'),
+        _pe('dmri'),
+        _crit('nframe', ['mr_y_qc__raw__dmri__frame__ok_mean',
+                         _raw('dmri', 'ok_count'), MANUFACT], dmri_reps),
         _man('fsurf'),
-        _man('dmri'),
-        _roi('dmri', 'dmri')]),
-    ('rsfmri', _common_t1('rsfmri', 'rsfmri') + [
-        _crit('fmri_b0unwarp',
-              ['mr_y_qc__post__aut__fmri__b0__unwarp_indicator'], eq1),
-        _crit('rsfmri_frames', ['mr_y_qc__mot__rsfmri__frame__censor_count'],
+        _man('dmri', own=True),
+        _roi('dmri')]),
+    ('rsfmri', _common_t1('rsfmri') + [
+        _b0unwarp('fmri'),
+        _pe('rsfmri'),
+        _crit('nframe', ['mr_y_qc__mot__rsfmri__frame__censor_count'],
               lambda v: v > 375),
         _man('fsurf'),
         _man('fmri'),
-        _roi('rsfmri', 'rsfmri')]),
+        _roi('rsfmri')]),
     ('tfmri__mid', _tfmri('mid')),
     ('tfmri__nback', _tfmri('nback')),
     ('tfmri__sst', _tfmri('sst')),
@@ -281,6 +304,10 @@ def _msg(verbose, text):
 
 def flag_column(flag):
     return 'mr_y_qc__incl__{}_indicator'.format(flag)
+
+
+def crit_column(flag, crit):
+    return '{}__{}__{}_indicator'.format(CRIT_TABLE, flag, crit['name'])
 
 
 def read_inputs(tabdir, legacy_dir):
@@ -327,9 +354,11 @@ def read_inputs(tabdir, legacy_dir):
 
 
 def apply_criteria(df):
-    """Return the criteria table: KEYS, then per flag one bool column per
-    criterion, <flag>__<criterion>, and the flag, <flag>__incl."""
+    """Return (crit_df, out_df): the criteria table, KEYS then per flag one
+    bool column per criterion (crit_column), and the flags table, KEYS then
+    per flag its bool flag_column (every criterion passes)."""
     crit_df = df[KEYS].copy()
+    out_df = df[KEYS].copy()
     for flag, crits in CRITERIA.items():
         incl = pd.Series(True, index=df.index)
         for crit in crits:
@@ -337,13 +366,13 @@ def apply_criteria(df):
             res = crit['test'](*vals).fillna(False).astype(bool)
             if len(vals) == 1:
                 res[vals[0].isna()] = crit['miss_pass']
-            crit_df['{}__{}'.format(flag, crit['name'])] = res
+            crit_df[crit_column(flag, crit)] = res
             incl &= res
-        crit_df['{}__incl'.format(flag)] = incl
-    return crit_df
+        out_df[flag_column(flag)] = incl
+    return crit_df, out_df
 
 
-def write_report(fname, df, crit_df):
+def write_report(fname, df, crit_df, out_df):
     with open(fname, 'w') as fid:
         fid.write('{} report: {} sessions\n'.format(APPNAME, len(crit_df)))
         fid.write('per criterion, sessions failing it: fail (any), seq (in '
@@ -353,7 +382,7 @@ def write_report(fname, df, crit_df):
             fid.write('\n{}\n'.format(flag_column(flag)))
             fid.write('  {:<22s} {:>7s} {:>7s} {:>7s} {:>7s}  {}\n'.format(
                 'criterion', 'fail', 'seq', 'only', 'miss', 'inputs'))
-            names = ['{}__{}'.format(flag, c['name']) for c in crits]
+            names = [crit_column(flag, c) for c in crits]
             fails = ~crit_df[names]
             nfail = fails.sum(axis=1)
             remain = pd.Series(True, index=crit_df.index)
@@ -366,7 +395,7 @@ def write_report(fname, df, crit_df):
                     crit['name'], fails[name].sum(), seq, only, miss,
                     ' '.join(crit['cols'])))
             fid.write('  {:<22s} {:>7d}\n'.format(
-                'included', crit_df['{}__incl'.format(flag)].sum()))
+                'included', out_df[flag_column(flag)].sum()))
 
 #############################################################################
 # main function
@@ -374,10 +403,10 @@ def write_report(fname, df, crit_df):
 
 def set_imgincl_abcd(tabdir, outdir, legacy_dir=None, report_flag=0,
                      forceflag=0, verbose=1):
-    """Write <outdir>/mr_y_qc__incl.tsv and its criteria table; with
-    report_flag, imgincl_report.txt. Returns (fname, errcode, errmsg)."""
+    """Write <outdir>/mr_y_qc__incl.tsv and the criteria table,
+    mr_y_qc__incl__crit.tsv; with report_flag, imgincl_report.txt. Returns (fname, errcode, errmsg)."""
     fname = os.path.join(outdir, OUT_TABLE + '.tsv')
-    fname_crit = os.path.join(outdir, OUT_TABLE + CRITERIA_SUFFIX + '.tsv')
+    fname_crit = os.path.join(outdir, CRIT_TABLE + '.tsv')
     fname_report = os.path.join(outdir, REPORT_NAME)
     if legacy_dir is None:
         legacy_dir = tabdir
@@ -389,10 +418,7 @@ def set_imgincl_abcd(tabdir, outdir, legacy_dir=None, report_flag=0,
     if errmsgs:
         return None, 1, '; '.join(errmsgs)
     df = df.sort_values(KEYS).reset_index(drop=True)
-    crit_df = apply_criteria(df)
-    out_df = crit_df[KEYS].copy()
-    for flag in CRITERIA:
-        out_df[flag_column(flag)] = crit_df['{}__incl'.format(flag)]
+    crit_df, out_df = apply_criteria(df)
     os.makedirs(outdir, exist_ok=True)
     out_df.astype({c: int for c in out_df.columns[2:]}).to_csv(
         fname, sep='\t', index=False)
@@ -400,7 +426,7 @@ def set_imgincl_abcd(tabdir, outdir, legacy_dir=None, report_flag=0,
         fname_crit, sep='\t', index=False)
     _msg(verbose, 'wrote {} ({} sessions)'.format(fname, len(out_df)))
     if report_flag:
-        write_report(fname_report, df, crit_df)
+        write_report(fname_report, df, crit_df, out_df)
         _msg(verbose, 'wrote {}'.format(fname_report))
     return fname, 0, ''
 

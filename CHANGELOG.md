@@ -3,6 +3,91 @@
 Release notes for the CMIG BIDS pipeline, one section per version (X.Y.Z,
 with its release date), newest first, added to as changes are made.
 
+## 1.2.0 - 2026-12-12
+
+- proc anat: a registration to the atlas with correlation below 0.45 and
+  pitch below -25 degrees or |roll| or |yaw| above 15 degrees is treated as
+  failed, and the T1w stays in native orientation (new parameters
+  max_corr_atl_rot, min_pitch_atl, max_roll_atl, max_yaw_atl of
+  cmig_reg_T1w_to_atlas); new T1w sidecar fields
+  AtlasRegistrationFailedReason and AtlasRegistrationFailedRotation.
+- Protocol compliance: fMRI bold with a slice count other than 60 is
+  ABCD_compliant No, and Bad on GE with 10 slices; bold of unknown task
+  included.
+- jsystem: stderr goes to a temporary file, so a command writing more than
+  the pipe buffer to stderr no longer hangs (e.g. mcflirt on an all-zero
+  image); jsystem's MIT license added to the image's license files.
+- Post QC func: the rev tSNR median ratio column is
+  mr_y_qc__post__aut__fmri__rev__inter__intra__t__snr__med_ratio (the old
+  name was truncated by MATLAB).
+- Events: onset and duration values of n/a are read as NaN.
+- Analyze func: min_numTRs counts frames after skipTRs.
+- Behavioral: SST sessions with no stop trials no longer fail.
+- fsurf: a session with no usable T1w gives "not processed: no usable T1w".
+- Compile of tabulated data (cmig_compile_bids_tabdat.py): parallel reader
+  processes (--nprocs, default 8), tables spilled to disk (--spill,
+  --spill_dir, --spill_compress, --spill_min_free), --stall_timeout, and
+  progress lines; tables unchanged.
+- Raw QC: new tmp_rootdir option of cmig_rawqc_bids and
+  cmig_pipeline_bids_rawqc (--tmp_rootdir): the temporary folders go under
+  {tmp_rootdir}/{pid}_{sid}_cmig_rawqc_bids_{modality} instead of the output
+  folder; mkjobs' local_tmp_flag now applies to the raw QC jobs.
+- Rounds and mkjobs (host scripts): a session is pending, not failed, while
+  any step is pending; post QC fmap status per acquisition type; a proc
+  step with no status is stale when its scans.tsv selection changed;
+  submit_jobs and the SGE/Slurm usage queries split long ssh commands into
+  chunks.
+- Protocol compliance: the slice-count check also covers T1w, T2w, dwi and
+  the fMRI and dMRI field maps (expected count by manufacturer and model;
+  T1w and T2w counted on nifti dim 1); a new phase-encode polarity check
+  (dwi and bold expected j; field maps by the direction in the protocol
+  name or the dir entity); a mismatch is ABCD_compliant No with a note; new
+  session columns mr_y_qc__raw__{dmri,rsfmri,<task>}__pe__rev_count.
+- Inclusion (cmig_set_imgincl_abcd.py): new phase-encode criteria (pe of
+  dmri, rsfmri and each task): inclusion 0 for data acquired opposite the
+  protocol's phase-encode direction (pe__rev_count not 0; missing passes).
+- proc dwi: the reverse field map is any usable acq-dwi field map (dir-AP
+  or dir-PA) of opposite PhaseEncodingDirection to the dwi; with none the
+  session is not processed ("no field map of opposite polarity"); new
+  --dwi_dir option (any, the default; PA; AP); the B0dx of an AP dwi is
+  named desc-PA<run>AP<run>; post QC fmap, the b0_rms and B0 unwarping
+  indicators, the output checks and mkjobs accept either direction.
+- Post QC fmap: a session whose proc func applied no B0 unwarping has
+  errcode 0 with "no B0 unwarping in proc func" and no outputs, instead of
+  an error.
+- proc func: the field maps' ImageOrientationPatientDICOM are compared
+  within the new parameter orient_maxdiff (default 1e-4) instead of
+  exactly.
+- Analyze func: the per-run task motion columns are written only for the
+  runs of the deconvolution, as r01, r02; none for a task without a
+  deconvolution.
+- Image: the MATLAB Runtime's halide libraries (libmwimageshalide.so and
+  the libraries it needs), so imerode with a disk strel works in raw QC.
+- mkjobs and rounds: new option local_tmp_max_jobs (opts;
+  --local_tmp_max_jobs), the local-tmp jobs a node takes at most, passed
+  to cmig_local_tmp.bash as --max_jobs (its default 12 where not given).
+- Inclusion (cmig_set_imgincl_abcd.py): the criteria table is released as
+  mr_y_qc__incl__crit (mr_y_qc__incl__crit.tsv, was
+  mr_y_qc__incl_desc-criteria.tsv), its columns named
+  mr_y_qc__incl__crit__<flag>__<criterion>_indicator (e.g.
+  mr_y_qc__incl__crit__dmri__pe_indicator,
+  mr_y_qc__incl__crit__tfmri__mid__eprime__match_indicator); the
+  <flag>__incl columns, the same as the mr_y_qc__incl flags, are dropped;
+  imgincl_report.txt names the criteria as in the column names.
+- Inclusion (cmig_set_imgincl_abcd.py): criteria renamed: frames (rsfmri)
+  and reps (dmri) to nframe, b0unwarp to b0__unwarp, trials (mid) to
+  trial__count, roi to results (e.g.
+  mr_y_qc__incl__crit__rsfmri__nframe_indicator,
+  mr_y_qc__incl__crit__dmri__b0__unwarp_indicator,
+  mr_y_qc__incl__crit__tfmri__mid__trial__count_indicator,
+  mr_y_qc__incl__crit__smri__t1__results_indicator).
+- Analyze func: a run, or the concatenation of runs, with too few frames
+  left after censoring for the task model (frames not more than the
+  model's parameters) is skipped with a warning (errcode 0) instead of
+  failing the job; the other runs' results are kept, the session's come
+  from the concatenation where the runs together fit, else from the one
+  fitted run; a skipped fit's deconv and fstat values are n/a.
+
 ## 1.1.0 - 2026-12-06
 
 Includes the changes of 1.0.3 (cmig_pipeline_dev only, host scripts,

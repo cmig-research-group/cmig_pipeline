@@ -13,7 +13,8 @@
 # Prev mod: 11/11/2026 by Don Hagler
 # Prev mod: 11/12/2026 by Don Hagler
 # Prev mod: 11/13/2026 by Don Hagler
-# Last mod: 11/30/2026 by Don Hagler
+# Prev mod: 11/30/2026 by Don Hagler
+# Last mod: 12/10/2026 by Don Hagler
 #
 # Renamed from ABCD_HBCD_DWI_processing.bash (abcd_preproc 81210b9)
 
@@ -117,9 +118,12 @@ then
     echo "    -ub2=part2_main_data_bvals_file  OR --up_bvals2=part2_main_data_bvals_file "
     echo "    -uv2=part2_main_data_bvecs_file  OR --up_bvecs2=part2_main_data_bvecs_file "    
     echo "    -d=full_path_to_the_reverse_PE_NIFTI_file   OR --down_data=full_path_to_the_reverse_PE_NIFTI_file"
+    echo "        up and down must have opposite PhaseEncodingDirection (same axis, other sign) in their json sidecars."
+    echo "        Without -d, HBCD takes the DWI run of opposite PhaseEncodingDirection to the up data."
     echo "    -db=down_data_bvals_file  OR --down_bvals=down_data_bvals_file"
     echo "    -dv=down_data_bvecs_file  OR --down_bvecs=down_data_bvecs_file "    
     echo " "
+    echo "    --dwi_dir=any/PA/AP . Default:any . The expected phase-encode direction of the up data; up data of the other direction stops the run."
     echo "    -T1=full_path_to_T1W_structural_image  (OPTIONAL)"
     echo "    -T2=full_path_to_T2W_structural_image  (OPTIONAL)"
     echo "    --smri_dir=root_of_sMRI_processing_output. T1w/T2w are taken from {smri_dir}/sub-*/ses-*/anat (not from the DWI input directory) unless -T1/-T2 are given."
@@ -210,6 +214,7 @@ up_bvecs2=''
 down_nifti=''
 down_bvals=''
 down_bvecs=''
+dwi_dir='any'
 
 T1W_structural=''
 T2W_structural=''
@@ -395,6 +400,10 @@ case $i in
         proc_dir="${i#*=}"
         shift 
     ;;   
+    --dwi_dir=*)
+        dwi_dir="${i#*=}"
+        shift
+    ;;
     -o=*)
         output_dir="${i#*=}"
         shift 
@@ -412,6 +421,10 @@ done
 if [[ ${study} != "abcd" &&  ${study} != "hbcd" ]]; then
     fail "study needs to be either ABCD or HBCD"
 fi
+case "${dwi_dir}" in
+    any|PA|AP) ;;
+    *) fail "--dwi_dir=${dwi_dir}: must be any, PA or AP" ;;
+esac
 
 # the infant synthstrip model HBCD's skull stripping uses is not in the image
 #   (nor, so far, in any public source)
@@ -544,10 +557,21 @@ echo "Use the T2W image for procesing: " ${useT2}
 
 #DECIDE ON THE INPUTS BASED ON PARAMETERS
 
+# PhaseEncodingDirection of a json sidecar, or empty
+json_ped ()
+{
+    jq -r '.PhaseEncodingDirection // empty' "$1"
+}
+# true when two PhaseEncodingDirection values share an axis with opposite signs
+opposite_ped ()
+{
+    [ -n "$1" ] && [ -n "$2" ] && [ "${1%-}" == "${2%-}" ] && [ "$1" != "$2" ]
+}
+
 # ABCD with no -u/-d: choose the runs and field map from scans.tsv (usable runs, shim match)
 if [ ${study} == "abcd" ] && [ -z "${up_nifti}" ] && [ -z "${down_nifti}" ]
 then
-    sel=`python3 ${py_scripts_folder}/cmig_select_bids_dwi_runs.py ${curr_subj_folder}` \
+    sel=`python3 ${py_scripts_folder}/cmig_select_bids_dwi_runs.py --dwi_dir=${dwi_dir} ${curr_subj_folder}` \
         || fail "selecting the DWI runs: ${sel}"
     eval "${sel}"
     echo "Selected: up ${up_nifti} ${up_nifti2}, down ${down_nifti} (by ${fmap_method}), shim match '${shim_match}'"
@@ -588,12 +612,16 @@ then
             down_nifti=$( find ${curr_subj_folder}/fmap -maxdepth 1 -name "sub-${subj_id}_ses-${ses_id}*${phase}*_run*${run_id}*_epi.nii" ! -name "*run*run*" ) 
         fi
     else
-        phase="PA"
-        down_nifti=$( find ${curr_subj_folder}/dwi -maxdepth 1 -name "sub-${subj_id}_ses-${ses_id}*${phase}*_run*${run_id}*_dwi.nii.gz" ! -name "*run*run*" ) 
-        if [ -z ${down_nifti} ]
-        then
-            down_nifti=$( find ${curr_subj_folder}/dwi -maxdepth 1 -name "sub-${subj_id}_ses-${ses_id}*${phase}*_run*${run_id}*_dwi.nii" ! -name "*run*run*" ) 
-        fi
+        # the DWI run of opposite PhaseEncodingDirection to the up data
+        up_ped=`json_ped ${up_nifti%.nii*}.json`
+        for f in $( find ${curr_subj_folder}/dwi -maxdepth 1 -name "sub-${subj_id}_ses-${ses_id}*_run*${run_id}*_dwi.nii*" ! -name "*run*run*" | sort )
+        do
+            [ "`realpath ${f}`" == "${up_nifti}" ] && continue
+            opposite_ped "${up_ped}" "`json_ped ${f%.nii*}.json`" || continue
+            [ -z "${down_nifti}" ] || fail "more than one DWI run of opposite phase encoding to ${up_nifti}"
+            down_nifti=${f}
+        done
+        [ -n "${down_nifti}" ] || fail "no DWI run of opposite phase encoding (${up_ped:-n/a}) to ${up_nifti}"
     fi
     down_nifti=$( realpath ${down_nifti} )
 fi
@@ -714,6 +742,29 @@ done
 
 echo "Using as up data:   " ${up_nifti} ${up_bvals} ${up_bvecs}
 echo "Using as down data: " ${down_nifti} ${down_bvals} ${down_bvecs}
+
+# PHASE-ENCODE POLARITY: up and down must be opposite (the python selection checks it for
+#   ABCD; this for -u/-d calls and HBCD), a second up run as the first
+up_ped=`json_ped ${proc_dir}/${up_base}.json`
+down_ped=`json_ped ${proc_dir}/down.json`
+opposite_ped "${up_ped}" "${down_ped}" \
+    || fail "up and down do not have opposite phase-encoding polarity (up ${up_ped:-n/a}, down ${down_ped:-n/a})"
+if [ -n "${up_nifti2}" ]
+then
+    up2_ped=`json_ped ${up_nifti2%.nii*}.json`
+    [ "${up2_ped}" == "${up_ped}" ] \
+        || fail "up and up2 phase encoding differ (up ${up_ped}, up2 ${up2_ped:-n/a})"
+fi
+if [ "${dwi_dir}" != "any" ]
+then
+    up_dir=`python3 ${py_scripts_folder}/cmig_select_bids_dwi_runs.py --direction ${up_nifti}` \
+        || fail "reading the phase-encode direction of ${up_nifti}: ${up_dir}"
+    [ "${up_dir}" == "${dwi_dir}" ] || fail "up phase encoding ${up_dir:-not A-P}, expected ${dwi_dir}"
+fi
+# the reverse scan's direction, for the B0dx name: AP, or PA for an AP DWI
+down_dir=`python3 ${py_scripts_folder}/cmig_select_bids_dwi_runs.py --direction ${down_nifti}` \
+    || fail "reading the phase-encode direction of ${down_nifti}: ${down_dir}"
+echo "Phase encoding: up ${up_ped}, down ${down_ped} (${down_dir:-not A-P})"
 
 
 
@@ -1326,7 +1377,9 @@ my_RUN "ImageMath 3 ${proc_dir}/deformation_field_Hz.nii.gz / ${proc_dir}/deform
 # structural space, and it is resampled onto the output grid (structural_0)
 fmap_folder=`dirname ${final_folder}`/fmap
 mkdir -p ${fmap_folder} || fail "creating ${fmap_folder}"
-b0dx=${fmap_folder}/sub-${subj_id}_ses-${ses_id}_acq-dwi_desc-AP${down_run#run-}PA${up_run#run-}_B0dx.nii.gz
+# named by the reverse scan's direction and run, then the DWI's: desc-AP02PA01, or PA..AP..
+if [ "${down_dir}" == "PA" ]; then b0dx_dirs=(PA AP); else b0dx_dirs=(AP PA); fi
+b0dx=${fmap_folder}/sub-${subj_id}_ses-${ses_id}_acq-dwi_desc-${b0dx_dirs[0]}${down_run#run-}${b0dx_dirs[1]}${up_run#run-}_B0dx.nii.gz
 my_RUN "ApplyTransformationToScalar2 ${proc_dir}/deformation_temp_phase.nii ${proc_dir}/b0_to_str_rigidtrans.hdf5 ${b0dx} ${proc_dir}/structural_0.nii Lin"
 # the map is the displacement towards posterior (TORTOISE's LPS y); sign it along the
 # output's +j, which points anterior when the output orientation is ?A? (e.g. LAS)
@@ -1356,7 +1409,7 @@ then
 fi
 
 # B0DX SIDECAR: Sources are the published images the field was estimated from (the corrected
-# reverse-PE field map, if published, and the DWI series), in the order of the name's AP, PA
+# reverse-PE field map, if published, and the DWI series), in the order of the name's desc
 b0dx_src=()
 [[ ${down_base} == *_epi ]] && b0dx_src+=(bids::sub-${subj_id}/ses-${ses_id}/fmap/${down_out}.nii.gz)
 b0dx_src+=("${dwi_uris[@]}")

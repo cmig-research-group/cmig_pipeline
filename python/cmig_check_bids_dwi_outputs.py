@@ -48,7 +48,8 @@ Prev mod: 11/02/2026 by Don Hagler
 Prev mod: 11/06/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
-Last mod: 11/21/2026 by Don Hagler
+Prev mod: 11/21/2026 by Don Hagler
+Last mod: 12/10/2026 by Don Hagler
 
 Renamed from check_dwi_outputs.py (abcd_preproc 81210b9)
 """
@@ -73,6 +74,10 @@ PROC_DIR = os.path.join("dwi", "proc_dwi")   # a session's intermediate files an
 SIDECAR_FIELDS = ("PhaseEncodingDirection", "RegistrationMatrixT1w", "B0UnwarpApplied",
                   "SourceVolumeSize", "VolumeSize", "SpatialReference", "TORTOISEVersion")
 SERIES_SUFFIX = "_desc-preproc_dwi"
+# the B0dx (desc-AP<run>PA<run>, or PA<run>AP<run> for an AP DWI) and the corrected
+#   reverse field map (dir-AP, or dir-PA for an AP DWI)
+B0DX = "{stem}_acq-dwi_desc-*_B0dx.nii.gz"
+FMAP_EPI = "{stem}_acq-dwi_dir-*_run-*_desc-preproc_epi.nii.gz"
 # the refusal prefix the rounds hold a session on (not retried)
 NOT_PROCESSED = "not processed: "
 
@@ -180,7 +185,7 @@ def check_series(series, b0dx, fmap_epi, max_rotation=MAX_ROTATION, proc_dir=Non
     if b0dx.shape != img.shape[:3] or not np.allclose(b0dx.affine, img.affine, atol=1e-4):
         p.append("B0dx is not on the DWI grid")
     if fmap_epi.shape[:3] != img.shape[:3] or not np.allclose(fmap_epi.affine, img.affine, atol=1e-4):
-        p.append("corrected AP field map is not on the DWI grid")
+        p.append("corrected reverse field map is not on the DWI grid")
     if proc_dir is None:
         proc_dir = os.path.join(os.path.dirname(os.path.dirname(series)), PROC_DIR)
     # the raw data copy keeps the rawdata name, without desc-preproc
@@ -214,8 +219,8 @@ def missing_files(session_dir, proc_dir=None):
 
     Necessary: at least one DWI series in dwi/ and, for each, its .bval, .bvec, .json,
     _desc-motion_timeseries.tsv; no other DWI NIfTI in dwi/; one B0dx (with its .json) and
-    one corrected AP field map (with its .json) in fmap/; processing_report.json in
-    proc_dir (default dwi/proc_dwi/) while that folder exists."""
+    one corrected reverse field map, dir-AP or dir-PA (with its .json) in fmap/;
+    processing_report.json in proc_dir (default dwi/proc_dwi/) while that folder exists."""
     stem, root, series = session_files(session_dir)
     dwi_dir = os.path.join(session_dir, "dwi")
     if not series:
@@ -231,13 +236,12 @@ def missing_files(session_dir, proc_dir=None):
     report = os.path.join(proc_dir, "processing_report.json")
     if os.path.isdir(proc_dir) and not os.path.isfile(report):
         p.append(f"missing {report}")
-    b0dx = glob.glob(os.path.join(session_dir, "fmap", f"{stem}_acq-dwi_desc-AP*PA*_B0dx.nii.gz"))
+    b0dx = glob.glob(os.path.join(session_dir, "fmap", B0DX.format(stem=stem)))
     if len(b0dx) != 1:
         p.append(f"expected one B0dx in fmap/, found {len(b0dx)}")
-    fmap_epi = glob.glob(os.path.join(session_dir, "fmap",
-                                      f"{stem}_acq-dwi_dir-AP_run-*_desc-preproc_epi.nii.gz"))
+    fmap_epi = glob.glob(os.path.join(session_dir, "fmap", FMAP_EPI.format(stem=stem)))
     if len(fmap_epi) != 1:
-        p.append(f"expected one corrected AP field map in fmap/, found {len(fmap_epi)}")
+        p.append(f"expected one corrected reverse field map in fmap/, found {len(fmap_epi)}")
     p += [f"missing {os.path.relpath(f.split('.nii')[0] + '.json', root)}"
           for f in b0dx + fmap_epi if not os.path.isfile(f.split(".nii")[0] + ".json")]
     return p
@@ -265,9 +269,8 @@ def check_session(session_dir, max_rotation=MAX_ROTATION, proc_dir=None):
         if os.path.isfile(report):
             with open(report) as fh:
                 report_info = json.load(fh)
-        b = nib.load(glob.glob(os.path.join(session_dir, "fmap", f"{stem}_acq-dwi_desc-AP*PA*_B0dx.nii.gz"))[0])
-        e = nib.load(glob.glob(os.path.join(session_dir, "fmap",
-                                            f"{stem}_acq-dwi_dir-AP_run-*_desc-preproc_epi.nii.gz"))[0])
+        b = nib.load(glob.glob(os.path.join(session_dir, "fmap", B0DX.format(stem=stem)))[0])
+        e = nib.load(glob.glob(os.path.join(session_dir, "fmap", FMAP_EPI.format(stem=stem)))[0])
     except (OSError, ValueError) as err:
         return [f"unreadable output: {err}"]
     for s in series:

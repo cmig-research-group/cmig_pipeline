@@ -25,7 +25,8 @@ function [onset_mat,duration_mat,stim_types] = cmig_load_events_tsv(fname_events
 %   stim_types: cell array of the condition names the columns are in
 %
 % Created:  09/17/2026 by Don Hagler
-% Last Mod: 09/17/2026 by Don Hagler
+% Prev Mod: 09/17/2026 by Don Hagler
+% Last Mod: 12/09/2026 by Don Hagler
 %
 
 onset_mat = []; duration_mat = []; stim_types = {};
@@ -66,18 +67,8 @@ for c = 1:nstim
   stim_type = stim_types{c};
   idx_events = find(strcmp(all_types,stim_type));
   if isempty(idx_events), continue; end
-  onset_vals = {events(idx_events).onset};
-  if isnumeric(onset_vals{1})
-    event_times = cell2mat(onset_vals);
-  else
-    event_times = str2double(onset_vals);
-  end
-  dur_vals = {events(idx_events).duration};
-  if isnumeric(dur_vals{1})
-    event_durs = cell2mat(dur_vals);
-  else
-    event_durs = str2double(dur_vals);
-  end
+  event_times = vals2num({events(idx_events).onset});
+  event_durs  = vals2num({events(idx_events).duration});
   % the TR grid starts at the first retained frame while the events tsv is
   %   in pre-skip time, so shift every onset back by the frames removed
   event_times = event_times - onset_offset;
@@ -100,6 +91,22 @@ for c = 1:nstim
   duration_mat(:,c) = stim_duration_vec;
 end
 
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function x = vals2num(vals)
+  % each value on its own: a column with n/a holds both numbers and strings;
+  %   n/a becomes NaN, which the onset >= 0 test drops
+  x = nan(1,length(vals));
+  for k = 1:length(vals)
+    v = vals{k};
+    if isnumeric(v)
+      if ~isempty(v), x(k) = v(1); end
+    else
+      x(k) = str2double(v);
+    end
+  end
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
