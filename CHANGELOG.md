@@ -3,6 +3,185 @@
 Release notes for the CMIG BIDS pipeline, one section per version (X.Y.Z,
 with its release date), newest first, added to as changes are made.
 
+## 1.3.0 - 2026-12-20
+
+- cmig_reg_bids: registration of the dMRI and anatomy to the TractQuant atlas
+  (ABCD3_cor10, from $CMIG_PIPELINE_ATLASDIR) and the tfMRI maps warped to it,
+  into the cmig_reg root, one MAT v7.3 file per variable (measmat, masked to
+  the atlas); one status file per folder, warp/, anat/ and dwi/desc-reg
+  (columns fs_version, fs_build, mask_checksum; the dwi one also dwi_flag
+  and covers the DWI series), and per task func/task-<t>_desc-reg.
+  TractQuant_reg writes its outputs in blocks (warp, anat, dwi, surf,
+  fiber, aseg, aparcaseg), each in its own try and complete when its last
+  file exists, so a rerun registers again and writes only the incomplete
+  blocks; the ROI loops skip the _rb/_af copies unless the labels .mat is
+  written, and the volumes are cleared before them. An atlas without
+  muvols_wm is a registration error (it was reported as nothing to do).
+  The forward warp is saved in double (warp/di{1,2,3}vol1, as the volumes
+  are warped with it), with the nu affines (warp/Mregnuaf, Mregnurb); a
+  rerun reuses the saved warp when the warp block is complete, double and
+  made with the atlas's mask, and writes only the incomplete blocks;
+  otherwise it registers anew and rewrites every block, the tfMRI maps and
+  the DWI series, so all outputs come from one warp. applyTractQuant_tfmri
+  and applyTractQuant_vol read the warp/ files only (no DT_reg_*.mat
+  fallback); the tfMRI maps are warped with the saved nu affine, on the
+  atlas grid saved with the warp, reading only the atlas mask (checked
+  against the warp's). A status file is rewritten only when its folder's
+  blocks (or the task's maps) were written, or with an error; otherwise it
+  keeps the date of its outputs.
+  The tfMRI tasks are those with beta maps in the analysis root and an
+  analyze status with errcode 0 (maps left by a failed analysis are not
+  warped). In cmig_pipeline_bids after analyze_dwi unless --reg_flag 0,
+  into --reg_rootdir (default cmig_reg beside the analysis root; run.py
+  output_dir/cmig_reg), so in the rounds' dwi job (cmig_pipeline_bids_dwi:
+  reg and reg_func among its steps, its tasks found as the module finds
+  them, since it runs no func steps); stale steps reg and, per task,
+  reg_func (only the tfMRI warps rerun when only that task's analysis
+  did). cmig_concat_bids_sessions datatypes voxelwise_dti,
+  voxelwise_smri, voxelwise_rsi and voxelwise_tfmri (from the cmig_reg
+  root; run.py's group level too) into voxelwise/{dti,smri,rsi,tfmri}, with
+  _numnan files and a vol_info as concatData_parallel's; one invocation
+  status per job (concat_{datatype}[_{task}]_{meas}_status.tsv).
+  cmig_check_bids_reg_outputs.py checks a session's or a root's cmig_reg
+  outputs (expected files, status files).
+- Image: the TractQuant atlas (ABCD3_cor10), trimmed to the fields the code
+  reads (reg_trim_atlas, 1.3 GB), in place of the full atlas from Zenodo:
+  its own release asset cmig_pipeline_atlas_mint_<tag>.tar.gz (under the
+  atlas license), pinned by MINT_ATLAS_TAG/MINT_ATLAS_SHA256 (build script
+  --mint_atlas_tag, --mint_atlas_dir or CMIG_MINT_ATLAS_DIR for a local
+  build), installed with the other atlases (atlases/ABCD3_cor10); its tag in
+  versions.json (atlas_mint), the status files (atlas_mint_version) and the
+  cmig_reg root's DatasetLinks (cmig_pipeline_atlas_mint).
+- setup/versions.txt: cmig_pipeline_atlases 1.3.0 (0.1.0 plus
+  ABCD3_cor10/atlas_dspace_ABCD3_cor10.mat, the trimmed TractQuant atlas),
+  so $CMIG_PIPELINE_ATLASDIR holds the atlas cmig_reg_bids reads.
+  cmig_build_run_bids_module.py's DEFAULT_ATLAS_DIR is that install.
+- Licenses: Kroon's demon registration (BSD 2-Clause), the RingCorrection
+  MIT License of mmil_information.m and mmil_histogram2.m (R. Moddemeijer's
+  functions) and readtext's BSD 2-Clause License (mmil_readtext.m) in
+  documentation/LICENSE.txt and licenses/.
+- register_volumes_affine: regtype 'mi' disabled (H. Peng's mutualinfo may
+  not be redistributed without his permission); no caller uses it.
+- cmig_reg/utils: the cmig_core_utils functions registration calls, copied
+  unchanged (QD_ctx_load_mgh, QD_load_mgh, mgh2ctx, niftiread_amd,
+  rbreg_vol2vol_icorr_mask_amd, smooth3d, mat2sparse, PrintErrorStruct,
+  PrintMemoryUsage, isinteractive), so the compiled app has them.
+- Gradient unwarp of GE T1w and T2w: cmig_proc_bids_anat puts the slice
+  axis third (cmig_get_slice_perm, new) before a through-plane or in-plane
+  unwarp and restores the voxel order after, so the unwarp acts along the
+  acquisition axes of sagittal series stored RAS. The isocenter flag is 1
+  for all GE. A sidecar NonlinearGradientCorrectionType "3D" means no
+  unwarp, even with NonlinearGradientCorrection false (GE DV29 and MR30).
+  cmig_proc_bids_func skips the unwarp in that case, and stops if a
+  through-plane or in-plane unwarp meets a slice axis that is not third.
+- cmig_get_bids_gradwarpinfo.py (the DWI gradwarp settings): the sidecar's
+  NonlinearGradientCorrection and NonlinearGradientCorrectionType must
+  agree, else an error stops cmig_proc_dwi for the session. False with ND,
+  None or no Type: full 3D unwarp; true with 1D, 2D, DIS2D, 3D or DIS3D: as
+  before; false with 3D is still accepted (no unwarp). Newly errors: true
+  with ND, None or no Type (was a 3D unwarp), false with 1D, 2D, DIS2D or
+  DIS3D (was a 3D unwarp), and a NonlinearGradientCorrection that is not
+  true or false. All 19,429 release 8.0 DWI sidecars agree (Siemens and GE
+  false with ND; Philips neither field). Help text: the isocenter flag is 1
+  where the image center is taken as the magnet isocenter (all GE, and
+  TablePosition not all zero), 0 where the header is used.
+- fMRI concatenated time series: the NaN padding after a run shorter than
+  the session's longest is censored (censvec and censvec_deconv start
+  true), and the prep, trim and correlation steps use each run's own frames
+  (cmig_check_fmri_run_data, new), so a padded run is no longer dropped from
+  the correlations as having no valid data.
+- Trimmed correlations: runs with fewer than min_ntpoints (default 64) valid
+  frames are left out of the trimmed time series; the trimmed files keep the
+  motion (motion_fd, motion_fdmat, first_frame) of the kept frames, so the
+  trimmed corrmat .mat counts and motion values are those of the kept
+  frames. nframesvec counts every run in the concatenated file, in the
+  trimmed and untrimmed correlations.
+- rsfMRI dof: dofvec and dofvec_run are no longer in the corrmat .mat; the
+  motion table's dof columns come only from the task deconvolution, so
+  mr_y_qc__mot__rsfmri_dof is no longer written.
+- cmig_analyze_bids_func: with forceflag 0 the extraction is skipped when
+  the concatenated ROI and ico time series are there, and the deconvolution
+  when its outputs are there (stats, masks, fstat and deconv tables, the
+  task motionqc.tsv); the extraction runs whenever the deconvolution does.
+  The errmsg starts from the previous task status's when its errcode was 0.
+  The trimmed ico correlations pass task_residual_flag with prep_tseries_flag
+  0.
+- E-Prime events: a MID trial of a run stopped before the probe (probe
+  onset 0, E-Prime's not-recorded value) gets an anticipation duration of
+  n/a, not a negative value; nBack stimulus and SST go durations are n/a
+  when their onset or offset is 0.
+- Error handling: a resource error (out of memory, disk full or quota, I/O
+  error or stale file handle; cmig_is_resource_error, which now has the
+  rs_memory patterns, plus "Can't malloc" and 3dDeconvolve's "Memory
+  allocation ... fails") stops the job: every catch rethrows it instead of
+  going on to the next scan, step or modality; cmig_run_bids_module writes
+  the module's status with errcode 1 and the message and exits nonzero; the
+  pipelines stop after a step whose errmsg is a resource error; so the
+  rounds retry the job with more memory. Messages that lost the memory
+  text keep it (mmil_run_3dDeconv, the concat 'corrupted file' errors, the
+  pc script's MemoryError); cmig_proc_bids_dwi.py reports its command's
+  nonzero exit status with the command's last output lines; a load of an
+  MGH or mat file that runs out of memory no longer deletes the file.
+- Raw QC: a single-slice image (e.g. a 128x128x1 field map) no longer stops
+  the modality: fs_reorient and the slice extraction of
+  mmil_multislice_subplots and mmil_subplots handle a trailing singleton
+  dimension, and a plane with one slice is drawn as one panel.
+- Raw QC errcode: a scan that fails or ends with a scan warning gives the
+  modality errcode 1, unless its message starts "not processed:" (scans
+  the code refuses: dMRI with no b=0 or no b>0 frame, a frames/qmat
+  mismatch, 3 or fewer slices, an empty brain mask); refused scans alone
+  give errcode 0 with their messages in errmsg. Scan warnings are written
+  to desc-rawqc_errors.tsv, with a new errtype column (failed or warning).
+  A rerun with forceflag 0 reprocesses a modality whose status has
+  errcode 1.
+- E-Prime converter: a run whose eprime.csv row has eprime_timing_ok 0 (an
+  E-Prime run that started early or late relative to its scan, kept paired)
+  is written to func/ with timing_ok 0, whatever the converter's own timing
+  check gives; an eprime.csv without the column converts as before. The
+  timing_ok description in the events json says so.
+- Outlier scores: cmig_autoqc_mahal.py writes the table mr_y_qc__outlier
+  (was mr_y_qc__mahal): for each of 17 groups the Mahalanobis distance
+  (_score), its percentile (_pctl) and the proportion of missing values
+  (__miss_prop); the task variance split into its own groups
+  (tfMRI_<task>_var); the reference is every session; the task groups use
+  the task conditions in place of the contrasts; fsurf, T1w and T2w leave
+  out the dsk and dst hemisphere and whole-cortex columns. An empty,
+  header-only or cut-short table, or a manufacturer with no complete
+  reference session, gives that group n/a; with --scanner_flag 1 a missing
+  dev_manufact column stops the run. References are saved only with
+  --ref_outdir. The MATLAB parity code and --subsample_seed,
+  --rows_per_col and --outfile are removed.
+- Manual post QC selection: the prediction reads mr_y_qc__outlier.tsv from
+  --tabulated_dir like the other compiled tables (no distances computed in
+  the selection; --predict_n_draws removed), and needs it only when
+  --predictor_file lists it; a predictor column missing from its table is
+  an error naming it; an error during the selection removes the _predict
+  directory the run made; fully reviewed sessions are left out of the
+  prediction only with --filter new.
+- cmig_reg_bids: a resource error (out of memory, disk full or quota, I/O)
+  in the registration, a TractQuant_reg block or the tfMRI or DWI-series
+  warps stops the module (errcode 1 in the warp status) instead of being
+  reported per block; a status with errcode not 0 is rewritten by the next
+  run; task errors in errmsg are prefixed task-<t>. A task the module no
+  longer selects (no beta maps, or no analyze status with errcode 0) has
+  its warped maps, status and the tfMRI .mat removed. A new warp, or a warp
+  newer than the tfMRI or DWI statuses (left by a run that stopped), also
+  removes the earlier tfMRI maps, the tfMRI .mat and the DWI series before
+  they are warped again. SST correct_go_vs_fixation (cgvfx) is not warped
+  (not written by cmig_analyze_bids_func; correct_go is). verbose gates the
+  module's information messages.
+- Rounds: the dwi job (cmig_pipeline_bids_dwi) gets reg_rootdir
+  (<device root>/cmig_reg) when the config's device_roots has none, so it
+  passes --reg_rootdir and checks, and reruns when stale, the reg status
+  files.
+- Licenses: the MINT ABCD atlas (ABCD3_cor10) under its own UC San Diego
+  notice, Copyright 2010-2022 (LICENSE_atlases.txt, LICENSE.txt section D);
+  the other atlases stay 2010-2020. README: atlas_mint_version among the
+  status files' version columns.
+- Rounds: each settled job's .out and .err are copied once into
+  <device root>/logs/<pid>/<sid>/, outside the output roots, in place of a
+  copy in each output root's logs/.
+
 ## 1.2.0 - 2026-12-12
 
 - proc anat: a registration to the atlas with correlation below 0.45 and

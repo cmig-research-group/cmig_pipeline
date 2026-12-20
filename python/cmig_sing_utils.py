@@ -13,7 +13,8 @@ Prev mod: 10/13/2026 by Don Hagler
 Prev mod: 10/26/2026 by Don Hagler
 Prev mod: 10/29/2026 by Don Hagler
 Prev mod: 11/03/2026 by Don Hagler
-Last mod: 11/12/2026 by Don Hagler
+Prev mod: 11/12/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 
 import json
@@ -142,6 +143,7 @@ PACKAGES = [
     ('bids_validator', 'bids_validator_version', 'bids-validator'),
     ('deno', 'deno_version', 'Deno'),
     ('atlases', 'atlases_version', 'cmig_pipeline_atlases'),
+    ('atlas_mint', 'atlas_mint_version', 'cmig_pipeline_atlas_mint'),
     ('gradient_distortion_fields', 'gradient_distortion_fields_version',
      'gradient_distortion_fields'),
     ('python', 'python_version', 'Python'),
@@ -255,24 +257,43 @@ def add_status_versions(status_file, app_name=None, app_version=None,
         return
 
 
-def check_status(status_file, appname, app_name=None, app_version=None):
+# the resource rules' regex (rs_memory, rs_disk, rs_io), loaded on first use
+_RESOURCE_RE = []
+
+
+def is_resource_error(errmsg):
+    """True if errmsg matches a rule of error_class resource in
+    parms/errors_rules.tsv (out of memory, disk full, I/O error)."""
+    if not errmsg:
+        return False
+    if not _RESOURCE_RE:
+        # imported here: cmig_catalog_pipeline_errors imports this module
+        import cmig_catalog_pipeline_errors as errcat
+        _RESOURCE_RE.append(errcat.class_regex(errcat.load_rules(), 'resource'))
+    return bool(_RESOURCE_RE[0] and _RESOURCE_RE[0].search(errmsg))
+
+
+def check_status(status_file, appname, app_name=None, app_version=None, quiet=False):
     """Read status TSV written by the container, report result, and return errcode.
 
     Also records which code produced the output, since the status row carries only
     procdate. app_name defaults to appname; pass it explicitly where the thing that
-    did the work is not the wrapper, as with recon-all.
+    did the work is not the wrapper, as with recon-all. quiet: return the result
+    without printing it.
     """
     if not os.path.isfile(status_file):
         # a missing or truncated status file is this module's failure, not the
         #   caller's: a pipeline running several tasks carries on with the rest
         errmsg = 'status file not found: ' + status_file
-        print(appname + ': ERROR: ' + errmsg, file=sys.stderr)
+        if not quiet:
+            print(appname + ': ERROR: ' + errmsg, file=sys.stderr)
         return 1, errmsg
     with open(status_file) as f:
         lines = f.read().splitlines()
     if len(lines) < 2:
         errmsg = 'status file is incomplete: ' + status_file
-        print(appname + ': ERROR: ' + errmsg, file=sys.stderr)
+        if not quiet:
+            print(appname + ': ERROR: ' + errmsg, file=sys.stderr)
         return 1, errmsg
     header = lines[0].split('\t')
     values = lines[1].split('\t')
@@ -284,6 +305,8 @@ def check_status(status_file, appname, app_name=None, app_version=None):
     errmsg = status.get('errmsg')
     if not errmsg or errmsg == NA:
         errmsg = None
+    if quiet:
+        return errcode, errmsg
     if errcode == 0:
         print(appname + ': completed successfully')
         if errmsg:

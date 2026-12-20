@@ -40,6 +40,7 @@ Last mod: 12/10/2026 by Don Hagler
 """
 
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -210,7 +211,8 @@ MODULES = {
             {'seslist': CELL, 'id_events_file': '',
              'measlist': CELL, 'layerlist': CELL, 'surflist': CELL,
              'smoothlist': NUM, 'hemilist': CELL, 'tasklist': CELL, 'atlaslist': CELL,
-             'ico_order': '', 'vol_info_flag': '', 'forceflag': ''},
+             'ico_order': '', 'atlasdir': '', 'atlas_id': '',
+             'select_rootdir': '', 'vol_info_flag': '', 'forceflag': ''},
             **{f'{n}_{t}': '' for n in ['nruns', 'ntpoints']
                for t in ['rest', 'mid', 'nback', 'sst']}),
         # sessions, a struct array, cannot be given on the command line
@@ -221,6 +223,17 @@ MODULES = {
         # a cohort-level function: no per-session status file; its invocation
         #   status is read by check_concat_output
         'status': None,
+    },
+    'cmig_reg_bids': {
+        'positional': ['participant_id', 'session_id', 'proc_rootdir', 'fsurf_rootdir',
+                       'analysis_rootdir', 'output_rootdir'],
+        'options': {'atlasdir': '', 'atlas_id': '', 'tasks': CELL, 'tfmri_flag': '',
+                    'dwi_flag': '', 'save_mat': '', 'verbose': '', 'forceflag': ''},
+        'indirs': ['proc_rootdir', 'fsurf_rootdir', 'analysis_rootdir'],
+        # registration status (warp/); anat/, dwi/ and each tfMRI task have
+        #   their own, checked after it (extra_status)
+        'status': ('warp', 'reg'),
+        'extra_status': lambda a: _reg_extra_status(a),
     },
 }
 
@@ -308,13 +321,50 @@ def _number(val):
     return val
 
 
-def status_file(module, kwargs):
-    """Return the module's status file path, or None if it writes none."""
-    spec = MODULES[module]['status']
+def _as_list(val):
+    """A CELL option as a list (given as a list or a string)."""
+    if val is None or val == '':
+        return []
+    return list(val) if isinstance(val, (list, tuple)) else str(val).split()
+
+
+def _reg_extra_status(kwargs):
+    """cmig_reg_bids's other status files, as (modality, type, entities): anat
+    and dwi (the dwi one also covers the DWI series), and one per tfMRI task it
+    was asked to warp (mid, sst, nback; with no tasks given, those with a status
+    file). An option given as None or '' is unset (the module's default, as
+    mmil_args2parms takes an empty value)."""
+    specs = [('anat', 'reg', ''), ('dwi', 'reg', '')]
+    tfmri_flag = kwargs.get('tfmri_flag')
+    if tfmri_flag is None or str(tfmri_flag) == '':
+        tfmri_flag = 1
+    if isinstance(tfmri_flag, bool):
+        tfmri_flag = int(tfmri_flag)
+    if str(tfmri_flag) != '0':
+        tasks = [t.lower() for t in _as_list(kwargs.get('tasks'))
+                 if t.lower() in ('mid', 'sst', 'nback')]
+        if not tasks and not _as_list(kwargs.get('tasks')):
+            pattern = STATUS.format(output_rootdir=kwargs['output_rootdir'],
+                                    participant_id=kwargs['participant_id'],
+                                    session_id=kwargs['session_id'], modality='func',
+                                    type='reg', entities='task-*_')
+            tasks = sorted(os.path.basename(f).split('_task-')[1].split('_')[0]
+                           for f in glob.glob(pattern))
+        specs += [('func', 'reg', f'task-{t}_') for t in tasks]
+    return specs
+
+
+def status_file(module, kwargs, spec=None):
+    """Return the module's status file path, or None if it writes none; spec,
+    another of its status files ((modality, type, entities))."""
+    if spec is None:
+        spec = MODULES[module]['status']
     if spec is None:
         return None
     if callable(spec):
         modality, stype, entities = spec(kwargs)
+    elif len(spec) == 3:
+        modality, stype, entities = spec
     else:
         (modality, stype), entities = spec, ''
     return STATUS.format(output_rootdir=kwargs['output_rootdir'],
@@ -336,6 +386,10 @@ CONCAT_DATA = {
     'tfmri_stats': ('func', ['*_hemi-*_atlas-ico*_desc-*_beta.mat']),
     'fmri_corr': ('func', ['*_task-*_atlas-*_corrmat.mat']),
     'fmri_tseries': ('func', ['*_task-*_atlas-*_tseries.mat']),
+    'voxelwise_dti': ('dwi', ['_atlas-*_dtiFA.mat']),
+    'voxelwise_smri': ('anat', ['_atlas-*_nu.mat']),
+    'voxelwise_rsi': ('dwi', ['_atlas-*_rsiRNI.mat']),
+    'voxelwise_tfmri': ('func', ['_task-*_atlas-*_desc-*_beta.mat']),
 }
 
 
@@ -348,7 +402,9 @@ def concat_status_name(kwargs):
     """The invocation status file name of cmig_concat_bids_sessions, as its
     status_stem names it: concat_{datatype}_status.tsv, or
     concat_{datatype}_{meas}_sm{smooth}_status.tsv for an expandable datatype
-    given one measure and one smoothing step."""
+    given one measure and one smoothing step, or
+    concat_{datatype}[_{task}]_{meas}_status.tsv for a voxelwise datatype given
+    one measure (and voxelwise_tfmri one task)."""
     datatype = kwargs['datatype']
     measlist = kwargs.get('measlist')
     smoothlist = kwargs.get('smoothlist')
@@ -356,11 +412,20 @@ def concat_status_name(kwargs):
         measlist = [measlist]
     if smoothlist is not None and not isinstance(smoothlist, (list, tuple)):
         smoothlist = [smoothlist]
+    tasklist = kwargs.get('tasklist')
+    if isinstance(tasklist, str):
+        tasklist = [tasklist]
     if (datatype in CONCAT_EXPANDABLE and measlist and smoothlist
             and len(measlist) == 1 and len(smoothlist) == 1):
         # %g, as the module formats it
         stem = 'concat_{0}_{1}_sm{2:g}'.format(datatype, measlist[0],
                                                float(smoothlist[0]))
+    elif datatype.startswith('voxelwise_') and measlist and len(measlist) == 1:
+        # one job per measure, and per task for voxelwise_tfmri
+        if datatype == 'voxelwise_tfmri' and tasklist and len(tasklist) == 1:
+            stem = 'concat_{0}_{1}_{2}'.format(datatype, tasklist[0], measlist[0])
+        else:
+            stem = 'concat_{0}_{1}'.format(datatype, measlist[0])
     else:
         stem = 'concat_{0}'.format(datatype)
     return stem + '_status.tsv'
@@ -393,6 +458,43 @@ def check_concat_output(kwargs, app_name=None, app_version=None):
         return 1, errmsg
     return cmig_sing_utils.check_status(fname, module, app_name=app_name,
                                         app_version=app_version)
+
+
+def check_parts(module, kwargs, specs, app_name=None, app_version=None):
+    """Report a module that writes one status file per part (specs, as
+    status_file takes them) and return (errcode, errmsg): the first failed
+    part's errcode and every failed part's message. Prints each part's result,
+    then "completed successfully" only if every part succeeded; failures also
+    go to stderr. A missing status file is a failed part."""
+    results = []
+    for spec in specs:
+        label = spec[0]
+        if len(spec) == 3 and spec[2]:
+            label += ' ' + spec[2].rstrip('_')
+        errcode, errmsg = cmig_sing_utils.check_status(
+            status_file(module, kwargs, spec), module, app_name=app_name,
+            app_version=app_version, quiet=True)
+        results.append((label, errcode, errmsg or ''))
+    width = max(len(label) for label, _, _ in results)
+    print(f'{module}: result of each part')
+    for label, errcode, errmsg in results:
+        if errcode == 0 and errmsg:
+            result = f'ok (warning: {errmsg})'
+        elif errcode == 0:
+            result = 'ok'
+        else:
+            result = f'FAILED, errcode {errcode}: {errmsg}'
+        print(f'  {label:<{width}}  {result}')
+    failed = [(label, errcode, errmsg) for label, errcode, errmsg in results if errcode != 0]
+    if not failed:
+        print(f'{module}: completed successfully')
+        return 0, None
+    names = ', '.join(label for label, _, _ in failed)
+    print(f'{module}: {len(failed)} of {len(results)} parts failed: {names}')
+    for label, errcode, errmsg in failed:
+        print(f'{module}: {label}: errcode={errcode}', file=sys.stderr)
+        print(f'{module}: {label}: errmsg={errmsg}', file=sys.stderr)
+    return failed[0][1], '; '.join(f'{label}: {errmsg}' for label, _, errmsg in failed)
 
 
 def run_module(name, **kwargs):
@@ -491,8 +593,12 @@ def run_module(name, **kwargs):
     if fname is None:
         return check_concat_output(kwargs, app_name=app,
                                    app_version=app_version)
-    return cmig_sing_utils.check_status(fname, module, app_name=app,
-                                        app_version=app_version)
+    extra = MODULES[module].get('extra_status')
+    if not extra:
+        return cmig_sing_utils.check_status(fname, module, app_name=app,
+                                            app_version=app_version)
+    return check_parts(module, kwargs, [MODULES[module]['status']] + extra(kwargs),
+                       app_name=app, app_version=app_version)
 
 
 def build_parser(name, argv=()):

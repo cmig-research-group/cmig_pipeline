@@ -4,6 +4,7 @@ Pipeline for one session, anat, func and dwi together:
   cmig_analyze_bids_behav -> cmig_proc_bids_anat -> cmig_proc_bids_func
   -> cmig_proc_bids_dwi -> cmig_fsurf_bids -> cmig_analyze_bids_anat
   -> [for each task] cmig_analyze_bids_func -> cmig_analyze_bids_dwi
+  -> cmig_reg_bids
   -> cmig_postqc_bids_anat -> cmig_postqc_bids_fsurf -> cmig_postqc_bids_func
   -> cmig_postqc_bids_fmap (acq-func) -> cmig_postqc_bids_dwi
   -> cmig_postqc_bids_fmap (acq-dwi)
@@ -26,7 +27,10 @@ without it, in their output directories (proc_dwi's in dwi/proc_dwi).
 --analyze_anat_flag 0 skips cmig_analyze_bids_anat, --postqc_anat_flag 0
 cmig_postqc_bids_anat, --postqc_fsurf_flag 0 cmig_postqc_bids_fsurf;
 --fsurf_flag 0 skips cmig_fsurf_bids and takes the recon's outcome from its
-status file (errcode 0: the recon succeeded). --forceflag goes to every
+status file (errcode 0: the recon succeeded). cmig_reg_bids (the TractQuant
+atlas registration, and the tfMRI maps on disk warped to it) runs after a
+successful analyze_dwi unless --reg_flag is 0, into --reg_rootdir (default:
+cmig_reg beside the analysis root). --forceflag goes to every
 step, --verbose to those that take it (cmig_analyze_bids_behav,
 cmig_analyze_bids_dwi and the postqc modules).
 
@@ -45,7 +49,9 @@ field map and rawdata has no usable one (proc_func then succeeds without B0
 unwarping); postqc_fmap acq-dwi likewise for acq-dwi.
 Any other failure is recorded and the rest runs; a failed analyze_func task
 is not counted while another task succeeded. errcode is 1 if anything counted failed, with every
-message joined in errmsg.
+message joined in errmsg. A step failing with a resource error (an errmsg
+matching a resource rule of parms/errors_rules.tsv: out of memory, disk full,
+I/O error) stops the pipeline there, with errcode 1.
 
 Created:  10/05/2026 by Don Hagler
 Prev mod: 10/05/2026 by Don Hagler
@@ -61,7 +67,8 @@ Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/13/2026 by Don Hagler
 Prev mod: 11/28/2026 by Don Hagler
 Prev mod: 11/30/2026 by Don Hagler
-Last mod: 12/01/2026 by Don Hagler
+Prev mod: 12/01/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 
 import argparse
@@ -76,6 +83,7 @@ import cmig_select_bids_func_runs
 import cmig_fsurf_bids
 import cmig_proc_bids_dwi
 import cmig_run_bids_module
+import cmig_sing_utils
 import cmig_write_status
 
 DEFAULT_APPVER = 'mmps_dev'
@@ -97,6 +105,12 @@ def skip_postqc_fmap(pid, sid, proc_rootdir, raw_rootdir, acq_type='func'):
         if fnames:
             return False
     return True
+
+
+def default_reg_rootdir(analysis_rootdir):
+    """The registration root when not given: cmig_reg beside the analysis
+    root; for this pipeline and cmig_mkjobs_bids_pipeline.py."""
+    return os.path.join(os.path.dirname(os.path.normpath(analysis_rootdir)), 'cmig_reg')
 
 
 def has_dwi(pid, sid, raw_rootdir):
@@ -145,6 +159,11 @@ def build_parser():
                         help='Root directory for analysis output (created if absent)')
     parser.add_argument('--postqc_rootdir', required=True,
                         help='Root directory for post-processing QC output (created if absent)')
+    parser.add_argument('--reg_rootdir', default=None,
+                        help='Root directory for the TractQuant atlas registration output '
+                             '(default: cmig_reg beside the analysis root; created if absent)')
+    parser.add_argument('--reg_flag', type=int, default=1, choices=[0, 1],
+                        help='Run cmig_reg_bids after analyze_dwi (default: 1)')
     parser.add_argument('--func_flag', type=int, default=1, choices=[0, 1],
                         help='Run the func steps, for a session with task fMRI data '
                              '(default: 1)')
@@ -233,6 +252,17 @@ def _join_errmsgs(errmsgs):
     return '; '.join(errmsgs) if errmsgs else None
 
 
+def _resource_stop(step, errcode, errmsg):
+    """True for a failed step whose errmsg is a resource error (out of
+    memory, disk full, I/O error): the pipeline stops there, so the job is
+    retried with more resources."""
+    if errcode != 0 and cmig_sing_utils.is_resource_error(errmsg):
+        print(f'cmig_pipeline_bids: ERROR: {step} failed with a resource '
+              f'error; the remaining steps are not run')
+        return True
+    return False
+
+
 def run(args):
     infra = dict(
         compiled_flag=args.compiled_flag,
@@ -277,6 +307,8 @@ def run(args):
                 print(f'cmig_pipeline_bids: ERROR: cmig_analyze_bids_behav '
                       f'failed: {errmsg}')
                 errmsgs.append(f'cmig_analyze_bids_behav: {errmsg}')
+                if _resource_stop('cmig_analyze_bids_behav', errcode, errmsg):
+                    return 1, _join_errmsgs(errmsgs + notes)
         else:
             print('no task events in rawdata func/ or beh/')
 
@@ -292,6 +324,8 @@ def run(args):
     anat_ok = errcode == 0
     if not anat_ok:
         errmsgs.append(f'cmig_proc_bids_anat: {errmsg}')
+        if _resource_stop('cmig_proc_bids_anat', errcode, errmsg):
+            return 1, _join_errmsgs(errmsgs + notes)
 
     # without a processed T1w, proc_func processes without registration to T1
     func_ok = run_func and bool(tasks)
@@ -308,6 +342,8 @@ def run(args):
         if errcode != 0:
             errmsgs.append(f'cmig_proc_bids_func: {errmsg}')
             func_ok = False
+            if _resource_stop('cmig_proc_bids_func', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     # the dwi steps run for a session with dwi data, unless turned off; the
     #   dwi processing registers to the processed T1w (dwi_t2w_flag 1: or T2w)
@@ -333,6 +369,8 @@ def run(args):
         if errcode != 0:
             errmsgs.append(f'cmig_proc_bids_dwi: {errmsg}')
             dwi_ok = False
+            if _resource_stop('cmig_proc_bids_dwi', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     fsurf_ok = False
     if anat_ok and not args.fsurf_flag:
@@ -355,6 +393,8 @@ def run(args):
         fsurf_ok = errcode == 0
         if not fsurf_ok:
             errmsgs.append(f'cmig_fsurf_bids: {errmsg}')
+            if _resource_stop('cmig_fsurf_bids', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     # anat analysis and QC; each is independent of the others
     if fsurf_ok and args.analyze_anat_flag:
@@ -369,6 +409,8 @@ def run(args):
         )
         if errcode != 0:
             errmsgs.append(f'cmig_analyze_bids_anat: {errmsg}')
+            if _resource_stop('cmig_analyze_bids_anat', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     postqc = []
     if anat_ok and args.postqc_anat_flag:
@@ -376,6 +418,7 @@ def run(args):
     if fsurf_ok and args.postqc_fsurf_flag:
         postqc.append(('cmig_postqc_bids_fsurf', {}))
 
+    analyze_dwi_ok = False
     if func_ok and fsurf_ok:
         # tasks are independent of each other: a failed task does not count
         #   against errcode while another task succeeded
@@ -401,6 +444,10 @@ def run(args):
             )
             if errcode != 0:
                 task_errmsgs.append(f'cmig_analyze_bids_func (task-{task}): {errmsg}')
+                if _resource_stop(f'cmig_analyze_bids_func (task-{task})',
+                                  errcode, errmsg):
+                    errmsgs.extend(task_errmsgs)
+                    return 1, _join_errmsgs(errmsgs + notes)
             else:
                 n_task_ok += 1
         if n_task_ok == 0:
@@ -421,6 +468,29 @@ def run(args):
         )
         if errcode != 0:
             errmsgs.append(f'cmig_analyze_bids_dwi: {errmsg}')
+            if _resource_stop('cmig_analyze_bids_dwi', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
+        else:
+            analyze_dwi_ok = True
+
+    # registration needs the dwi analysis and the recon; the module finds the
+    #   tfMRI tasks from the beta maps on disk, as the dwi job (func_flag 0)
+    #   analyzes none
+    if args.reg_flag and analyze_dwi_ok:
+        _demarcate('cmig_reg_bids')
+        errcode, errmsg = cmig_run_bids_module.run_module(
+            'cmig_reg_bids',
+            participant_id=pid, session_id=sid,
+            proc_rootdir=args.proc_rootdir, fsurf_rootdir=args.fsurf_rootdir,
+            analysis_rootdir=args.analysis_rootdir,
+            output_rootdir=args.reg_rootdir or default_reg_rootdir(args.analysis_rootdir),
+            verbose=args.verbose, forceflag=args.forceflag,
+            **infra,
+        )
+        if errcode != 0:
+            errmsgs.append(f'cmig_reg_bids: {errmsg}')
+            if _resource_stop('cmig_reg_bids', errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     # analyze is not an input to postqc; fsurf is optional to postqc_func,
     #   postqc_dwi and postqc_fmap, which need proc_func or proc_dwi
@@ -452,6 +522,8 @@ def run(args):
         )
         if errcode != 0:
             errmsgs.append(f'{name}: {errmsg}')
+            if _resource_stop(name, errcode, errmsg):
+                return 1, _join_errmsgs(errmsgs + notes)
 
     return (1 if errmsgs else 0), _join_errmsgs(errmsgs + notes)
 

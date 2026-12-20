@@ -53,8 +53,8 @@ function [outdir,errcode,errmsg] = cmig_concat_dwi_measures(participant_id,sessi
 %   e.g., hemi-L_atlas-ico5_desc-fwhm0_dtiFAgm.mat
 %
 % Created:  06/09/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -174,6 +174,7 @@ for m = 1:length(meas_list)
         try
           vals = squeeze(fs_load_mgh(fname));
         catch err
+          if cmig_is_resource_error(err), rethrow(err); end
           errcode = 1;
           tmp_errmsg = sprintf('failed to load %s: %s',fname,err.message);
           errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -214,6 +215,7 @@ for m = 1:length(meas_list)
           save(fname_out,'measmat','-v7');
           fprintf('%s: wrote %s\n',mfilename,fname_out);
         catch err
+          if cmig_is_resource_error(err), rethrow(err); end
           errcode = 1;
           tmp_errmsg = sprintf('failed to save %s: %s',fname_out,err.message);
           errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);

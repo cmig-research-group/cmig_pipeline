@@ -5,7 +5,8 @@ function val = cmig_parseval(val)
 %   number, string, cell array, or numeric array
 %
 % Created:  12/25/2025 by Don Hagler
-% Last Mod: 01/06/2026 by Don Hagler
+% Prev Mod: 01/06/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -54,7 +55,8 @@ function [val status] = isnum(val)
     if any(regexp(val,'[\[\]]'))
       val = eval(val);
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if isnumeric(val), status = 1; end;

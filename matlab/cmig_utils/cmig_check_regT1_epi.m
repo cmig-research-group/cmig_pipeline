@@ -29,10 +29,8 @@ function [auto_qcinfo,errcode,errmsg] = cmig_check_regT1_epi(auto_qcinfo, fname_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Last Mod: 10/05/2026 by Don Hagler
+% Prev Mod: 10/05/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 errcode = 0; errmsg = [];
@@ -100,6 +98,7 @@ if ~exist(fname_out,'file') || parms.forceflag
       [vol_epi,M_epi] = fs_load_mgh(fname_epi_mgz,[],1);
       fs_save_mgh(vol_epi,fname_epi_f0,M_epi);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('failed to extract EPI first frame: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;
@@ -119,6 +118,7 @@ if ~exist(fname_out,'file') || parms.forceflag
         'M_reg',M_T1_to_EPI,'interpm',1,'bclamp',0);
       fs_save_mgh(vol_epi_resT1,fname_epi_resT1,M_epi_resT1);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('failed to resample EPI to T1 space: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;
@@ -182,6 +182,7 @@ if ~exist(fname_out,'file') || parms.forceflag
       if parms.verbose, toc; end
       save(fname_out,'regT1_corr','regT1_norm','regT1_warp','regT1_cost0','results');
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('mmil_check_regT1 failed for EPI: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;

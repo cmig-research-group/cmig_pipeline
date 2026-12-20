@@ -36,9 +36,8 @@ function cmig_write_tabdat_dmri(varargin)
 %     {default = []}
 %
 % Created:  07/22/2026 by Don Hagler
-% Prev Mod: 07/22/2026 by Don Hagler
-% Prev Mod: 09/28/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -89,6 +88,7 @@ switch parms.atlas
       try
         FiberLegend = DTI_MMIL_Read_Fiber_Legend();
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         fprintf('%s: WARNING: could not load fiber legend: %s\n',mfilename,err.message);
       end
     end

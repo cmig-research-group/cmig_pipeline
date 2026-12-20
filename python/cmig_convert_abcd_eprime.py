@@ -28,8 +28,9 @@ events file name matches the bold file name, and a linked scan with no bold
 json fails the task. For testing into a directory with no bold files,
 --require_bold 0 instead numbers the runs by ranking SeriesTime over all of the
 task's series in pcinfo.csv. A run eprime.csv links to no scan in an otherwise
-linked file is skipped. A file with no linked run, or any row
-flagged eprime_behav_only, goes to beh/ with every run, numbered by its E-Prime
+linked file is skipped. A linked run whose row has eprime_timing_ok 0 (an
+early or late start) is written to func/ with timing_ok 0. A file with no
+linked run, or any row flagged eprime_behav_only, goes to beh/ with every run, numbered by its E-Prime
 run position, continuing across a task's behavioral-only files; so does a file with no scanner info (Manufacturer and
 SoftwareVersion from no bold json, task scan or pcinfo.csv row), whose skipTRs,
 and so onset zero point, is unknown.
@@ -48,8 +49,8 @@ Exit status is 0 when no requested task failed. A task with no rows is skipped
 rather than failed -- about 5% of sessions lack one.
 
 Created:  08/03/2026 by Don Hagler
-Prev mod: 10/05/2026 by Don Hagler
-Last mod: 12/05/2026 by Don Hagler
+Prev mod: 12/05/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 
 from __future__ import print_function
@@ -336,7 +337,9 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
     (pcinfo_scan_runs). A file with no row linked to a scan (no
     SeriesInstanceUID, or eprime_behav_only=1) routes to beh/. A linked
     scan absent from bold_runs gets no events file and is listed in the
-    candidate's missing_scans, which convert_task reports.
+    candidate's missing_scans, which convert_task reports. run_timing_ok
+    holds each E-Prime run's eprime_timing_ok (0 or 1; None when blank or
+    the column is absent).
     """
     if not rows:
         return []
@@ -360,6 +363,7 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
                 'no_scan_match': False,   # REC always routes to beh/
                 'Manufacturer': None,
                 'SoftwareVersion': None,
+                'run_timing_ok': None,
             })
         return cands
 
@@ -374,6 +378,12 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
                                       errors='coerce') == 1
     df['_uid'] = df['SeriesInstanceUID'].fillna('').astype(str).str.strip()
     df['_linked'] = (df['_uid'] != '') & ~df['_behav_only']
+    # eprime_timing_ok 0: an early or late start, kept paired; absent in
+    #   older eprime.csv files
+    if 'eprime_timing_ok' in df.columns:
+        df['_timing_ok'] = pd.to_numeric(df['eprime_timing_ok'], errors='coerce')
+    else:
+        df['_timing_ok'] = float('nan')
 
     # scanner info for skipTRs: from the rawdata bold json of a file's linked
     # scan (bold_scanner), else of any of the task's scans, else pcinfo.csv,
@@ -413,9 +423,11 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
                       % (SCRIPTNAME, os.path.basename(fname), eprime_nruns))
             run_numbers = list(range(beh_next, beh_next + eprime_nruns))
             run_times = None
+            run_timing_ok = None
         else:
             run_numbers = [0] * eprime_nruns
             run_times = [None] * eprime_nruns
+            run_timing_ok = [None] * eprime_nruns
             for _, row in rows_f[rows_f['_linked']].iterrows():
                 try:
                     eprime_run = int(float(str(row['eprime_run']).strip()))
@@ -443,6 +455,8 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
                     continue
                 run_numbers[eprime_run - 1] = bids_run
                 run_times[eprime_run - 1] = row.get('eprime_time')
+                if row['_timing_ok'] in (0, 1):
+                    run_timing_ok[eprime_run - 1] = int(row['_timing_ok'])
         file_scanner = [bold_scanner[u] for u in rows_f.loc[rows_f['_linked'], '_uid']
                         if u in bold_scanner and bold_scanner[u][0]]
         file_manufacturer, file_software_version = (
@@ -458,6 +472,7 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
             behav_only = True
             run_numbers = list(range(beh_next, beh_next + eprime_nruns))
             run_times = None
+            run_timing_ok = None
         if behav_only:
             beh_next += eprime_nruns
         cands.append({
@@ -469,6 +484,7 @@ def build_candidates(task, rows, scanner_info, bold_runs=None,
             'Manufacturer': file_manufacturer,
             'SoftwareVersion': file_software_version,
             'missing_scans': missing_scans,
+            'run_timing_ok': run_timing_ok,
         })
     return cands
 
@@ -524,6 +540,7 @@ def convert_task(participant_id, session_id, task, cands, output_rootdir,
             fname_wm=cand['fname_wm'],
             run_numbers=cand['run_numbers'],
             run_times=cand['run_times'],
+            run_timing_ok=cand.get('run_timing_ok'),
             Manufacturer=cand['Manufacturer'],
             SoftwareVersion=cand['SoftwareVersion'],
             forceflag=forceflag, verbose=verbose)

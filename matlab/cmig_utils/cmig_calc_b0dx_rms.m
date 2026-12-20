@@ -49,8 +49,8 @@ function [b0_rms,b0_rms_vals,fnames_B0dx,errmsg] = cmig_calc_b0dx_rms(proc_rootd
 %   errmsg: messages of B0dx files that could not be read (empty if none)
 %
 % Created:  07/10/2026 by Don Hagler
-% Prev Mod: 11/28/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 b0_rms = NaN; b0_rms_vals = []; fnames_B0dx = {}; errmsg = [];
@@ -113,6 +113,7 @@ if ~exist(fname_out,'file') || parms.forceflag
     try
       vol = cmig_read_nifti(fnames_B0dx{k});
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       tmp_errmsg = sprintf('cmig_read_nifti failed for %s: %s',dlist(k).name,me.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);

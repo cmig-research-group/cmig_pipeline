@@ -17,8 +17,8 @@ function [auto_qcinfo,errcode,errmsg] = cmig_read_proc_json_epi(auto_qcinfo, fna
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Last Mod: 08/07/2026 by Don Hagler
+% Prev Mod: 08/07/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 errcode = 0; errmsg = [];
@@ -36,6 +36,7 @@ end
 try
   json = jsondecode(fileread(fname_info));
 catch me
+  if cmig_is_resource_error(me), rethrow(me); end
   errmsg = sprintf('failed to read JSON %s: %s',fname_info,me.message);
   fprintf('%s: ERROR: %s\n',mfilename,errmsg);
   errcode = 1;

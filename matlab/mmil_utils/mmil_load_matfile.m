@@ -14,8 +14,8 @@ function output = mmil_load_matfile(fname,required_vars)
 %   output: struct with contents of mat file as fields
 %
 % Created:  05/14/2020 by Don Hagler
-% Prev Mod: 03/30/2021 by Don Hagler
-% Last Mod: 04/20/2021 by Don Hagler
+% Prev Mod: 04/20/2021 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 output = [];
@@ -41,6 +41,7 @@ else
   try
     output = load(fname);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     if ~isempty(regexp(me.message,'corrupt'))
       errmsg = sprintf('corrupt file found:\n%s\ndeleting corrupt file... rerun to recreate and proceed',fname);
       rmflag = 1;

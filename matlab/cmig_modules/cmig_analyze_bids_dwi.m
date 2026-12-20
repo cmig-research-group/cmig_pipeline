@@ -109,8 +109,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_dwi(participant_id,session_
 %   errmsg: error message string
 %
 % Created:  06/08/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -459,7 +459,8 @@ function [parms,errcode,errmsg] = check_input(parms)
           break;
         end
       end
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
   end
   if ~parms.reg_supplied_flag
@@ -538,7 +539,8 @@ function fnames = expected_outputs(parms)
         if ~mmil_getfield(info,'WMBiasCorrection',true)
           rsi_measlist = normalized_measlist(rsi_measlist);
         end
-      catch
+      catch me
+        if cmig_is_resource_error(me), rethrow(me); end
       end
     end
   end
@@ -674,6 +676,7 @@ function [vol_all,qmat_all,bvals_all,M,errcode,errmsg] = load_dwi_data(parms)
       try
         fs_mri_convert(parms.fnames_data{s},fname_mgz);
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         errcode = 1;
         errmsg = sprintf('fs_mri_convert failed for %s: %s',parms.fnames_data{s},err.message);
         return;
@@ -725,7 +728,8 @@ function flag = mmps_bvec_flag(parms,s)
   end
   try
     json = jsondecode(fileread(parms.fnames_info{s}));
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   flag = isfield(json,'registration_matrix_T1') && ...
@@ -754,6 +758,7 @@ function [errcode,errmsg] = calc_dti(parms, vol_all, qmat_all, bvals_all, M, mod
     DTfit = dti_fit_tensor(vol_all,qmat_all,'bvals',bvals_all,'M',M,...
       'max_bval',max_bval,'volmask',parms.fitmask);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('dti_fit_tensor failed: %s',err.message);
     if dti_inner, fprintf('%s: WARNING: %s\n',mfilename,errmsg); end
     return;
@@ -772,6 +777,7 @@ function [errcode,errmsg] = calc_dti(parms, vol_all, qmat_all, bvals_all, M, mod
   try
     DTmeas = dti_calc_DTmeas(DTfit,0);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('dti_calc_DTmeas failed: %s',err.message);
     if dti_inner, fprintf('%s: WARNING: %s\n',mfilename,errmsg); end
     return;
@@ -781,6 +787,7 @@ function [errcode,errmsg] = calc_dti(parms, vol_all, qmat_all, bvals_all, M, mod
     dti_convert_DTmeas(DTmeas,fstem,'M',M,...
       'measlist',{'b0','FA','V0','MD','LD','TD'},'forceflag',parms.forceflag);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('dti_convert_DTmeas failed: %s',err.message);
     if dti_inner, fprintf('%s: WARNING: %s\n',mfilename,errmsg); end
     return;
@@ -838,6 +845,7 @@ function [parms,errcode,errmsg] = get_shared_mask(parms,vol_fit,bvals_all,M)
       cmig_create_brainmask(fname_b0,'fname_mask',fname_mask,...
         'binarize_flag',true,'forceflag',parms.forceflag);
     catch err
+      if cmig_is_resource_error(err), rethrow(err); end
       errcode = 1;
       errmsg = sprintf('cmig_create_brainmask failed: %s',err.message);
       return;
@@ -902,6 +910,7 @@ function [parms,errcode,errmsg] = reregister_to_T1(parms,vol_all,bvals_all,M)
     fname_bm = cmig_create_aseg_brainmask(parms.fspath,regdir,...
       parms.verbose,parms.forceflag);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1;
     errmsg = sprintf('cmig_create_aseg_brainmask failed: %s',err.message);
     return;
@@ -917,6 +926,7 @@ function [parms,errcode,errmsg] = reregister_to_T1(parms,vol_all,bvals_all,M)
   try
     M_T1_to_T2 = mmil_reg_T2toT1(fname_b0,fname_T1,a{:});
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('mmil_reg_T2toT1 failed: %s',err.message);
     return;
   end
@@ -1016,6 +1026,7 @@ function [vol_out,errcode,errmsg] = wmbc_correct(parms,vol_all,bvals_all,M)
   try
     fname_b0_corr = mmil_wm_corr(fname_b0,a{:});
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('mmil_wm_corr failed: %s',err.message); return;
   end
   if isempty(fname_b0_corr) || ~exist(fname_b0_corr,'file')
@@ -1087,6 +1098,7 @@ function [fname_wm,fname_bm,fname_gm,errcode,errmsg] = create_wmbc_masks(parms,o
     fname_bm = cmig_create_aseg_brainmask(parms.fspath,outdir,...
       parms.verbose,parms.forceflag);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1;
     errmsg = sprintf('cmig_create_aseg_brainmask failed: %s',err.message);
     return;
@@ -1114,6 +1126,7 @@ function [errcode,errmsg] = calc_rsi(parms, vol_all, qmat_all, bvals_all, M)
       'iso_restricted_flag',0,'iso_hindered_flag',0,'iso_free_flag',1,...
       'volmask',parms.fitmask);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('rsi_fit_MFOD failed: %s',err.message); return;
   end
   if isempty(MFfit)
@@ -1128,6 +1141,7 @@ function [errcode,errmsg] = calc_rsi(parms, vol_all, qmat_all, bvals_all, M)
   try
     MFmeas = rsi_calc_MFmeas(MFfit,'mask_flag',false);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('rsi_calc_MFmeas failed: %s',err.message); return;
   end
 
@@ -1142,6 +1156,7 @@ function [errcode,errmsg] = calc_rsi(parms, vol_all, qmat_all, bvals_all, M)
     rsi_convert_MFmeas(MFmeas,parms.rsi_fstem,'M',M,...
       'measlist',base_measlist,'forceflag',parms.forceflag);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1; errmsg = sprintf('rsi_convert_MFmeas failed: %s',err.message); return;
   end
   % export the coefficients and the measure volumes to the BIDS output
@@ -1188,6 +1203,7 @@ function errmsg = atlas_track(parms)
       'create_paths_flag',0,...
       'forceflag',parms.forceflag);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('dti_AtlasTrack failed: %s',err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1226,6 +1242,7 @@ function errmsg = atlas_track(parms)
           'create_paths_flag',0,...
           'forceflag',parms.forceflag);
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         tmp_errmsg = sprintf('dti_transform_fibers failed: %s',err.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1289,6 +1306,7 @@ function errmsg = export_coef(parms,fit,family)
   try
     cmig_write_nifti(single(vol),fname_out,fit.M);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('failed to write %s: %s',fname_out,err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1319,6 +1337,7 @@ function errmsg = export_coef_ref(parms,fit)
     try
       cmig_write_nifti(single(parms.volmask>0),fname_mask,fit.M);
     catch err
+      if cmig_is_resource_error(err), rethrow(err); end
       tmp_errmsg = sprintf('failed to write %s: %s',fname_mask,err.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1336,6 +1355,7 @@ function errmsg = export_coef_ref(parms,fit)
     try
       cmig_write_nifti(single(fit.volb0),fname_ref,fit.M);
     catch err
+      if cmig_is_resource_error(err), rethrow(err); end
       tmp_errmsg = sprintf('failed to write %s: %s',fname_ref,err.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1504,6 +1524,7 @@ function errmsg = export_meas(parms,fstem,measlist,family,rsi_measlist)
           try
             cmig_write_nifti(single(vol(:,:,:,k)),fname_k,M);
           catch err
+            if cmig_is_resource_error(err), rethrow(err); end
             tmp_errmsg = sprintf('failed to write %s: %s',fname_k,err.message);
             fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
             errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1521,6 +1542,7 @@ function errmsg = export_meas(parms,fstem,measlist,family,rsi_measlist)
     try
       cmig_write_nifti(single(vol),fname_out,M);
     catch err
+      if cmig_is_resource_error(err), rethrow(err); end
       tmp_errmsg = sprintf('failed to write %s: %s',fname_out,err.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1571,6 +1593,7 @@ function errmsg = export_meas_resT1(parms,fstem,meas,family)
       'M_reg',parms.M_T1_to_DTI,'interpm',1);
     cmig_write_nifti(single(vol_res),fname_out,M_T1);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('failed to write %s: %s',fname_out,err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1844,6 +1867,7 @@ function errmsg = export_fseg(parms)
   try
     cmig_write_nifti(single(vol),fname_out,M);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('failed to write %s: %s',fname_out,err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1881,6 +1905,7 @@ function errmsg = export_fiber_maps(parms)
   try
     FiberLegend = DTI_MMIL_Read_Fiber_Legend();
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('could not load fiber legend: %s',err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1914,6 +1939,7 @@ function errmsg = export_fiber_maps(parms)
   try
     cmig_write_nifti(vol_fibers,fname_out,M);
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     tmp_errmsg = sprintf('failed to write %s: %s',fname_out,err.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -2028,6 +2054,7 @@ function errmsg = analyze_dwi_meas(parms, modality)
       try
         mmil_aseg_analysis(fname_meas,fspath,aseg_args{:});
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         tmp_errmsg = sprintf('mmil_aseg_analysis failed for %s %s: %s',upper(modality),meas,err.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -2058,6 +2085,7 @@ function errmsg = analyze_dwi_meas(parms, modality)
           'csv_flag',1,...
           'forceflag',parms.forceflag);
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         tmp_errmsg = sprintf('mmil_fiber_analysis failed for %s %s: %s',upper(modality),meas,err.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -2149,6 +2177,7 @@ function [parms,errcode,errmsg] = make_coverage(parms,vol_all,M)
       end
     end
   catch err
+    if cmig_is_resource_error(err), rethrow(err); end
     errcode = 1;
     errmsg = cmig_append_errmsg(errmsg,sprintf('coverage failed: %s',err.message));
     return;
@@ -2240,6 +2269,7 @@ function errmsg = analyze_gwcsurf(parms, modality)
           'fnames_coverage_mask',parms.fnames_coverage_mask,...
           'forceflag',parms.forceflag);
       catch err
+        if cmig_is_resource_error(err), rethrow(err); end
         tmp_errmsg = sprintf('mmil_gwcsurf_analysis failed for %s %s %s: %s',modality,meas,aparc,err.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -2325,6 +2355,7 @@ function errmsg = convert_dwi_measures(parms, modality)
             errmsg = cmig_append_errmsg(errmsg,strip_gii_metadata(fname_out));
             fprintf('%s: wrote %s\n',mfilename,fname_out);
           catch err
+            if cmig_is_resource_error(err), rethrow(err); end
             tmp_errmsg = sprintf('GIfTI conversion failed for %s: %s',fname_out,err.message);
             fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
             errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -2404,6 +2435,7 @@ function errmsg = write_tabdat(parms)
     try
       FiberLegend = DTI_MMIL_Read_Fiber_Legend();
     catch err
+      if cmig_is_resource_error(err), rethrow(err); end
       tmp_errmsg = sprintf('could not load fiber legend: %s',err.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);

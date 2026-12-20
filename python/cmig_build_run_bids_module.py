@@ -20,16 +20,18 @@ Steps, from the same MATLAB tree ({pipeline_dir}/matlab, with
      Dockerfile, files/ and documentation/ of --docker_srcdir, the parts of
      --pipeline_dir the image needs, with --python_dir, if given, taking
      precedence for python/, and in local/ the pieces the Dockerfile does
-     not download by tag: the compiled app, the four atlas folders of
-     --atlas_dir, the maps of --gradient_dir, and the TORTOISE programs and
+     not download by tag: the compiled app, the atlas folders of
+     --atlas_dir, the TractQuant atlas of --mint_atlas_dir, the maps of
+     --gradient_dir, and the TORTOISE programs and
      settings of --tortoise_dir named in docker/files/keep_tortoise.txt),
      then docker build it as
      {image}:{appver}, with CMIG_PIPELINE_VERSION from git describe of
      --pipeline_dir and CMIG_IMAGE_TAG {image}:{appver}; --prune_flag 1 (default) prunes FSL, AFNI, the MATLAB
      Runtime and FreeSurfer to their keep-lists (docker/files/keep_*.txt).
      The Dockerfile's pins (CMIG_PIPELINE_TAG/APP_SHA256, ATLAS_TAG/
-     ATLAS_SHA256, GDF_TAG/GDF_SHA256, TORTOISE_TAG/TORTOISE_ASSET/
-     TORTOISE_SHA256) apply unless --release_tag, --atlas_tag, --gdf_tag or
+     ATLAS_SHA256, MINT_ATLAS_TAG/MINT_ATLAS_SHA256, GDF_TAG/GDF_SHA256,
+     TORTOISE_TAG/TORTOISE_ASSET/TORTOISE_SHA256) apply unless
+     --release_tag, --atlas_tag, --mint_atlas_tag, --gdf_tag or
      --tortoise_tag (each with its --*_sha256, and --tortoise_asset)
      override them; an empty tag ('' or none) takes that piece from local/
   5. with --sing_flag 1, save that Docker image as
@@ -42,9 +44,10 @@ Steps, from the same MATLAB tree ({pipeline_dir}/matlab, with
      {appdir}/images/{python_image}-{appver}.sif from the tar: the python
      image the hosts run the pipeline python in (csh/cmig_python3)
 With --assets_dir DIR and --release_tag TAG, write the release assets
-cmig_run_bids_module_TAG.tar.gz (the compiled app) and
-cmig_pipeline_atlases_TAG.tar.gz (the atlas folders) into DIR and print
-their sha256, for the Dockerfile's pins at the release step.
+cmig_run_bids_module_TAG.tar.gz (the compiled app),
+cmig_pipeline_atlases_TAG.tar.gz (the atlas folders) and
+cmig_pipeline_atlas_mint_TAG.tar.gz (the TractQuant atlas) into DIR and
+print their sha256, for the Dockerfile's pins at the release step.
 
 In a help header, an option is "%   'name': description", continued by more
 deeply indented comment lines, with "{default = ...}" giving its default; a
@@ -56,10 +59,12 @@ Usage:
     [--toolbox_data_dir DIR]
     [--matlab_funcdir DIR] [--compile_flag 0|1]
     [--docker_flag 0|1 --docker_srcdir DIR] [--prune_flag 0|1] [--atlas_dir DIR]
+    [--mint_atlas_dir DIR]
     [--python_dir DIR]
     [--sing_flag 0|1] [--python_sing_flag 0|1] [--python_image NAME]
     [--release_tag TAG --app_sha256 SHA]
-    [--atlas_tag TAG --atlas_sha256 SHA] [--gdf_tag TAG --gdf_sha256 SHA]
+    [--atlas_tag TAG --atlas_sha256 SHA] [--mint_atlas_tag TAG --mint_atlas_sha256 SHA]
+    [--gdf_tag TAG --gdf_sha256 SHA]
     [--tortoise_tag TAG --tortoise_asset NAME --tortoise_sha256 SHA]
     [--tortoise_dir DIR]
     [--assets_dir DIR --release_tag TAG]
@@ -107,8 +112,15 @@ DEFAULT_TOOLBOX_DATA_DIR = '/usr/pubsw/packages/MMPS/external/external.2025.03.2
 # the atlases the modules read (the cmig_pipeline_atlases install: the files
 #   the code reads, and NIfTI versions of T1T2), for builds that take them
 #   from local/ and for the release asset
-DEFAULT_ATLAS_DIR = '/usr/pubsw/packages/MMPS/cmig_pipeline_atlases/cmig_pipeline_atlases.0.1.0'
+DEFAULT_ATLAS_DIR = '/usr/pubsw/packages/MMPS/cmig_pipeline_atlases/cmig_pipeline_atlases.1.3.0'
 ATLAS_SUBDIRS = ['T1_Atlas', 'T1T2', 'DTI_Atlas', 'fuzzy_clusters']
+# the TractQuant atlas of cmig_reg_bids (ABCD3_cor10, trimmed by reg_trim_atlas
+#   to the fields the code reads), its own release asset
+#   cmig_pipeline_atlas_mint_<tag>.tar.gz, beside the other atlases in the
+#   image; the folder holding it (CMIG_MINT_ATLAS_DIR, else none:
+#   --mint_atlas_dir is then required for a build that takes it from local/)
+MINT_ATLAS_SUBDIRS = ['ABCD3_cor10']
+DEFAULT_MINT_ATLAS_DIR = os.environ.get('CMIG_MINT_ATLAS_DIR')
 # the license of the atlas files, in docker/assets, at the top of the atlas
 #   release asset and of the local-build atlases
 ATLAS_LICENSE = 'LICENSE_atlases.txt'
@@ -128,6 +140,7 @@ PIPELINE_SUBDIRS = ['python', 'bash', 'parms', 'bin', 'lib']
 # the Dockerfile's pins of the downloaded pieces: (tag ARG, sha256 ARG)
 PINS = {'app': ('CMIG_PIPELINE_TAG', 'APP_SHA256'),
         'atlases': ('ATLAS_TAG', 'ATLAS_SHA256'),
+        'atlas_mint': ('MINT_ATLAS_TAG', 'MINT_ATLAS_SHA256'),
         'gradient_distortion_fields': ('GDF_TAG', 'GDF_SHA256'),
         'tortoise': ('TORTOISE_TAG', 'TORTOISE_SHA256')}
 # the Dockerfile's other pin ARGs, by piece
@@ -155,6 +168,9 @@ def parse_args():
     parser.add_argument('--atlas_dir', default=DEFAULT_ATLAS_DIR,
                         help='directory with the atlas folders the image needs '
                              '(default: %(default)s)')
+    parser.add_argument('--mint_atlas_dir', default=DEFAULT_MINT_ATLAS_DIR,
+                        help='directory with the trimmed TractQuant atlas folder '
+                             '(ABCD3_cor10) (default: CMIG_MINT_ATLAS_DIR, %(default)s)')
     parser.add_argument('--matlab_funcdir', default=None,
                         help='directory of MATLAB functions taking precedence '
                              'over the pipeline tree, e.g. working copies (default: none)')
@@ -192,6 +208,7 @@ def parse_args():
                         help='python files taking precedence over the pipeline '
                              "tree's python/, e.g. working copies (default: none)")
     for piece, opt in [('app', 'release'), ('atlases', 'atlas'),
+                       ('atlas_mint', 'mint_atlas'),
                        ('gradient_distortion_fields', 'gdf'),
                        ('tortoise', 'tortoise')]:
         parser.add_argument(f'--{opt}_tag', default=None,
@@ -202,6 +219,8 @@ def parse_args():
                         help='sha256 of the app asset of --release_tag')
     parser.add_argument('--atlas_sha256', default=None,
                         help='sha256 of the atlas asset of --atlas_tag')
+    parser.add_argument('--mint_atlas_sha256', default=None,
+                        help='sha256 of the TractQuant atlas asset of --mint_atlas_tag')
     parser.add_argument('--gdf_sha256', default=None,
                         help='sha256 of the --gdf_tag source archive')
     parser.add_argument('--tortoise_asset', default=None,
@@ -358,6 +377,7 @@ def build_pins(args):
     pins = dockerfile_pins(os.path.join(args.docker_srcdir, 'Dockerfile'))
     overrides = {'app': (args.release_tag, args.app_sha256),
                  'atlases': (args.atlas_tag, args.atlas_sha256),
+                 'atlas_mint': (args.mint_atlas_tag, args.mint_atlas_sha256),
                  'gradient_distortion_fields': (args.gdf_tag, args.gdf_sha256),
                  'tortoise': (args.tortoise_tag, args.tortoise_sha256)}
     extra_overrides = {'tortoise': args.tortoise_asset}
@@ -441,6 +461,13 @@ def assemble_context(args, appdir_app, context_dir, pins, pieces=True):
             sync(os.path.join(args.atlas_dir, sub), os.path.join(local, 'atlases', sub))
         shutil.copy2(os.path.join(args.docker_srcdir, 'assets', ATLAS_LICENSE),
                      os.path.join(local, 'atlases', ATLAS_LICENSE))
+    if not pins['atlas_mint'][0]:
+        if not args.mint_atlas_dir:
+            sys.exit('Error: no TractQuant atlas tag: --mint_atlas_dir (or CMIG_MINT_ATLAS_DIR) is required')
+        for sub in MINT_ATLAS_SUBDIRS:
+            sync(os.path.join(args.mint_atlas_dir, sub), os.path.join(local, 'atlas_mint', sub))
+        shutil.copy2(os.path.join(args.docker_srcdir, 'assets', ATLAS_LICENSE),
+                     os.path.join(local, 'atlas_mint', ATLAS_LICENSE))
     if not pins['gradient_distortion_fields'][0]:
         # the maps only, not the code beside them
         run(['rsync', '-aL', '--delete', '--chmod=u+w', '--include', '*.mgh', '--exclude', '*',
@@ -472,14 +499,19 @@ def sha256sum(fname):
 
 def write_assets(args, appdir_app):
     """The release assets of --release_tag in --assets_dir, with their
-    sha256: the compiled app (cmig_run_bids_module/ at the top) and the
-    atlas folders with their license (at the top)."""
+    sha256: the compiled app (cmig_run_bids_module/ at the top), the atlas
+    folders and the TractQuant atlas, each with the atlas license (at the
+    top)."""
     tag = args.release_tag
+    if not args.mint_atlas_dir:
+        sys.exit('Error: --mint_atlas_dir (or CMIG_MINT_ATLAS_DIR) is required for the release assets')
     os.makedirs(args.assets_dir, exist_ok=True)
     assets_src = os.path.join(args.docker_srcdir, 'assets')
     assets = [(f'{APPNAME}_{tag}.tar.gz', [], os.path.dirname(appdir_app), [APPNAME]),
               (f'cmig_pipeline_atlases_{tag}.tar.gz', ['-C', assets_src, ATLAS_LICENSE],
-               args.atlas_dir, ATLAS_SUBDIRS)]
+               args.atlas_dir, ATLAS_SUBDIRS),
+              (f'cmig_pipeline_atlas_mint_{tag}.tar.gz', ['-C', assets_src, ATLAS_LICENSE],
+               args.mint_atlas_dir, MINT_ATLAS_SUBDIRS)]
     for name, first, topdir, members in assets:
         fname = os.path.join(args.assets_dir, name)
         # --dereference: the atlas folders may be links

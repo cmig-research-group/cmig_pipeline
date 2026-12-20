@@ -22,7 +22,8 @@ function fmap_fallback_indicator = cmig_get_fmap_fallback_indicator(fnames_data,
 %     did, NaN if no scan's sidecar carries the field
 %
 % Created:  08/27/2026 by Don Hagler
-% Last Mod: 08/27/2026 by Don Hagler
+% Prev Mod: 08/27/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 fmap_fallback_indicator = NaN;
@@ -42,7 +43,8 @@ for f=1:length(fnames_data)
     if ~isnan(val)
       vals(end+1) = double(val);
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 end
 if isempty(vals), return; end

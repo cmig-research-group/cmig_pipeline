@@ -52,16 +52,8 @@ function [results,errcode] = mmil_check_affine_trans(vol_t2,vol_t1,vol_mask,vara
 %    qAffineT = (3 x 3) Transformation Matrix, Translation, Scale and Rot homogenous coords
 %
 % Created:  04/28/20 by Payam Saisan
-% Prev Mod: 05/28/20 by Payam Saisan
-% Prev Mod: 05/30/20 by Don Hagler
-% Prev Mod: 08/03/23 by Don Hagler
-% Prev Mod: 06/15/2026 by Don Hagler
-% Prev Mod: 10/01/2026 by Don Hagler
-% Prev Mod: 10/02/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 11/02/2026 by Don Hagler
-% Prev Mod: 11/03/2026 by Don Hagler
-% Last Mod: 11/07/2026 by Don Hagler
+% Prev Mod: 11/07/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 % initialize results
@@ -232,6 +224,7 @@ try
   results.WarpNorm = wN2;
   results.Figure = imgw.cdata;
 catch me
+  if cmig_is_resource_error(me), rethrow(me); end
   fprintf('%s: WARNING: error estimating affine transform:\n%s\n',...
     mfilename,me.message);
   errcode = 1;

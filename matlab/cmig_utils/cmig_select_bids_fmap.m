@@ -24,8 +24,8 @@ function [fname_for,fname_rev,fallback_flag] = cmig_select_bids_fmap(fname_info,
 %     label and a substitute pair was chosen, 0 otherwise
 %
 % Created:  06/11/2026 by Don Hagler
-% Prev Mod: 11/30/2026 by Don Hagler
-% Last Mod: 12/01/2026 by Don Hagler
+% Prev Mod: 12/01/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 fname_for = []; fname_rev = []; fallback_flag = 0;
@@ -34,7 +34,8 @@ if isempty(fnames_fmap_data) || isempty(fnames_fmap_info), return; end
 % load main scan info
 try
   scan_info = jsondecode(fileread(fname_info));
-catch
+catch me
+  if cmig_is_resource_error(me), rethrow(me); end
   return;
 end
 scan_label = mmil_getfield(scan_info,'B0FieldSource',...
@@ -50,7 +51,8 @@ valid = true(1,nfmap);
 for i = 1:nfmap
   try
     finfo = jsondecode(fileread(fnames_fmap_info{i}));
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     valid(i) = false;
     continue;
   end
@@ -179,7 +181,8 @@ function t_diff = compare_scan_times(scan_info,fmap_info)
     scan_datenum = datenum(scan_time,'yyyy-mm-ddTHH:MM:SS');
     multi_datenums = cellfun(@(x) datenum(x,'yyyy-mm-ddTHH:MM:SS'),multi_times);
     t_diff = multi_datenums - scan_datenum;
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 return;
 
@@ -192,7 +195,8 @@ function t_order = get_time_order(fmap_info)
   for i = 1:length(fmap_info)
     try
       t(i) = datenum(fmap_info(i).AcquisitionDateTime,'yyyy-mm-ddTHH:MM:SS');
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
   end
   if any(isnan(t)), return; end

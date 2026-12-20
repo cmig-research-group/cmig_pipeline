@@ -40,12 +40,14 @@ Prev mod: 11/02/2026 by Don Hagler
 Prev mod: 11/06/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
-Last mod: 12/10/2026 by Don Hagler
+Prev mod: 12/10/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 
 Based on bids_app.py, by Diliana Pecheva (abcd_preproc 81210b9)
 """
 
 import argparse
+import collections
 import datetime
 import os
 import shutil
@@ -63,6 +65,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PIPELINE = os.path.join(HERE, '..', 'bash', 'cmig_proc_dwi.bash')
 MODULE = 'desc-proc'
 LOG_NAME = 'cmig_proc_bids_dwi.log'   # a session's complete log, in {proc_dir}/logs/
+TAIL_LINES = 20   # the pipeline's last output lines, in errmsg after a nonzero exit
 STAGES_HEADER = ('stage\tstart\ttool\texit\twall_s\tuser_s\tsys_s\tmaxrss_kb\tcpu_pct'
                  '\tmajflt\tminflt\tfs_in\tfs_out\tcommand\n')
 
@@ -178,9 +181,11 @@ class _Tee:
         self.stream.flush()
 
 
-def _copy_lines(src, dst):
+def _copy_lines(src, dst, tail):
     for line in src:
         dst.write(line)
+        if line.strip():
+            tail.append(line.strip())
 
 
 def _print_stages(bench_tsv):
@@ -300,8 +305,9 @@ def _run_pipeline(participant_id, session_id, raw_rootdir, proc_anat_rootdir,
     proc = subprocess.Popen(cmd, cwd=proc_dir, env=env, start_new_session=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             universal_newlines=True, errors='replace')
-    copiers = [threading.Thread(target=_copy_lines, args=(proc.stdout, sys.stdout)),
-               threading.Thread(target=_copy_lines, args=(proc.stderr, sys.stderr))]
+    tail = collections.deque(maxlen=TAIL_LINES)
+    copiers = [threading.Thread(target=_copy_lines, args=(proc.stdout, sys.stdout, tail)),
+               threading.Thread(target=_copy_lines, args=(proc.stderr, sys.stderr, tail))]
     for t in copiers:
         t.start()
 
@@ -324,6 +330,11 @@ def _run_pipeline(participant_id, session_id, raw_rootdir, proc_anat_rootdir,
     problems = check_session(session_dir, max_rotation, proc_dir)
     if stopped:
         problems = ['stopped by signal {0}'.format(stopped[0])] + problems
+    if rc:
+        # a process killed by signal N reports exit status 128+N, as a shell does
+        status = rc if rc > 0 else 128 - rc
+        problems = ['pipeline exit status {0}; last output: {1}'.format(
+            status, ' | '.join(tail))] + problems
     for q in problems:
         print('cmig_proc_bids_dwi: OUTPUT CHECK: {0}'.format(q))
     errcode = int(bool(problems))

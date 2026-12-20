@@ -58,6 +58,11 @@ AFNI_CODE_URL = 'https://github.com/afni/afni/tree/{0}'
 #   host) gets no link
 ATLAS_ASSET_URL = (CODE_URL + '/releases/download/{0}/'
                    + cmig_write_bids_atlas.ATLAS_DATASET_LABEL + '_{0}.tar.gz')
+# the TractQuant atlas package of cmig_reg_bids (versions' atlas_mint), linked
+#   from the cmig_reg root in the same way
+MINT_ATLAS_DATASET_LABEL = 'cmig_pipeline_atlas_mint'
+MINT_ATLAS_ASSET_URL = (CODE_URL + '/releases/download/{0}/'
+                        + MINT_ATLAS_DATASET_LABEL + '_{0}.tar.gz')
 
 FNAME_DESC = 'dataset_description.json'
 FNAME_IGNORE = '.bidsignore'
@@ -154,6 +159,8 @@ ROOTS = [
      'cmig_postqc_bids_fmap, cmig_postqc_bids_fsurf, cmig_postqc_bids_func'),
     ('pc_rootdir',       'cmig_pc',       'cmig',  ['raw_rootdir'],
      'protocol compliance: cmig_pc_bids_abcd'),
+    ('reg_rootdir',      'cmig_reg',      'cmig',  ['proc_rootdir', 'fsurf_rootdir', 'analysis_rootdir'],
+     'TractQuant atlas registration: cmig_reg_bids'),
 ]
 
 
@@ -308,14 +315,15 @@ def make_source_datasets(source_dirs, rootdir, relpath_flag=0):
     return sources
 
 
-def get_atlas_url(versions=None):
-    """The URL of the atlas package (ATLAS_ASSET_URL) for versions'
-    atlases tag; None when there is none or it is 'local'."""
+def get_atlas_url(versions=None, key='atlases', url=ATLAS_ASSET_URL):
+    """The URL of an atlas package (url) for versions' tag of key (atlases,
+    or atlas_mint with MINT_ATLAS_ASSET_URL); None when there is none or it
+    is 'local'."""
     versions = versions or {}
-    tag = versions.get('atlases', '').strip()
+    tag = versions.get(key, '').strip()
     if not tag or tag == 'local':
         return None
-    return ATLAS_ASSET_URL.format(tag)
+    return url.format(tag)
 
 
 def make_dataset_links(rootdirs, argname, relpath_flag=0, versions=None,
@@ -325,7 +333,8 @@ def make_dataset_links(rootdirs, argname, relpath_flag=0, versions=None,
     this call describes, created as it goes) (rawdata for raw_rootdir) to
     its path, as SourceDatasets writes it; the proc root also gets
     cmig_pipeline_atlases (get_atlas_url), for its atlas sidecars'
-    Sources."""
+    Sources, and the reg root cmig_pipeline_atlas_mint, the TractQuant atlas
+    its outputs are registered to."""
     labels = [('raw_rootdir', RAW_LABEL)] + [(r[0], r[1]) for r in ROOTS]
     links = collections.OrderedDict()
     for name, label in labels:
@@ -338,6 +347,10 @@ def make_dataset_links(rootdirs, argname, relpath_flag=0, versions=None,
         atlas_url = get_atlas_url(versions)
         if atlas_url:
             links[cmig_write_bids_atlas.ATLAS_DATASET_LABEL] = atlas_url
+    if argname == 'reg_rootdir':
+        atlas_url = get_atlas_url(versions, 'atlas_mint', MINT_ATLAS_ASSET_URL)
+        if atlas_url:
+            links[MINT_ATLAS_DATASET_LABEL] = atlas_url
     return links
 
 
@@ -425,7 +438,7 @@ def write_dataset_descriptions(name, write_roots=None,
                                raw_rootdir=None, proc_rootdir=None,
                                fsurf_rootdir=None, analysis_rootdir=None,
                                rawqc_rootdir=None, postqc_rootdir=None,
-                               pc_rootdir=None,
+                               pc_rootdir=None, reg_rootdir=None,
                                bids_version=DEFAULT_BIDS_VERSION,
                                pipeline_name=DEFAULT_PIPELINE_NAME,
                                software_name=DEFAULT_SOFTWARE_NAME,
@@ -466,6 +479,7 @@ def write_dataset_descriptions(name, write_roots=None,
         'rawqc_rootdir':    rawqc_rootdir,
         'postqc_rootdir':   postqc_rootdir,
         'pc_rootdir':       pc_rootdir,
+        'reg_rootdir':      reg_rootdir,
     }
 
     if write_roots is not None:

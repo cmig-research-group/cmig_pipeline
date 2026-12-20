@@ -1,13 +1,10 @@
 # autoqc_predictors.tsv: the predictors of the post QC prediction layer
-#   (cmig_autoqc_predictors.py), one row per column or pattern
+#   (cmig_autoqc_predictors.py), one row per column
 # modality  fsurf, t2, dmri, fmri (the manual post QC table it predicts)
-# table     compiled table (tabulated/<table>.tsv), or mahal (Mahalanobis
-#           distances, the <family>_mdist and _nanfrac columns
-#           cmig_autoqc_mahal.py writes)
-# type      exact (column is a full column name), pattern (column is a
-#           regular expression, full match), mahal (a column of the
-#           Mahalanobis table, full match; skipped when no such table is
-#           given)
+# table     compiled table (tabulated/<table>.tsv); mr_y_qc__outlier is the
+#           Mahalanobis distances cmig_autoqc_mahal.py calculates from the
+#           others (the _score and __miss_prop columns; not _pctl)
+# type      exact (column is a full column name)
 # task      blank for session columns; rest, mid, sst, nback for per-task
 #           fMRI columns (a missing task: a 0/1 indicator; raw QC columns
 #           the median of the session's other tasks, else the cohort median)
@@ -38,10 +35,10 @@ fsurf	mr_y_qc__raw__smri__t1	exact	mr_y_qc__raw__smri__t1__intensity__brain__ok_
 fsurf	mr_y_qc__raw__smri__t1	exact	mr_y_qc__raw__smri__t1__intensity__brain__ok_std		raw QC, over the ok series
 fsurf	mr_y_qc__raw__smri__t1	exact	mr_y_qc__raw__smri__t1__vol__brain__ok_mean		raw QC, over the ok series
 fsurf	mr_y_qc__raw__smri__t1	exact	mr_y_qc__raw__smri__t1__intensity__brain__ok_snr		raw QC, over the ok series
-fsurf	mahal	mahal	fsurf_mdist		Mahalanobis distance
-fsurf	mahal	mahal	fsurf_nanfrac		Mahalanobis NaN fraction
-fsurf	mahal	mahal	sMRI_T1w_mdist		Mahalanobis distance
-fsurf	mahal	mahal	sMRI_T1w_nanfrac		Mahalanobis NaN fraction
+fsurf	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__surf_score		Mahalanobis distance
+fsurf	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__surf__miss_prop		proportion of its input values missing
+fsurf	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__t1_score		Mahalanobis distance
+fsurf	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__t1__miss_prop		proportion of its input values missing
 t2	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__smri__t2__rigid_score		post QC
 t2	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__smri__t2__warp_score		post QC
 t2	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__smri__t2__imgcorr1_score		post QC
@@ -54,8 +51,8 @@ t2	mr_y_qc__raw__smri__t2	exact	mr_y_qc__raw__smri__t2__intensity__brain__ok_mea
 t2	mr_y_qc__raw__smri__t2	exact	mr_y_qc__raw__smri__t2__intensity__brain__ok_std		raw QC, over the ok series
 t2	mr_y_qc__raw__smri__t2	exact	mr_y_qc__raw__smri__t2__vol__brain__ok_mean		raw QC, over the ok series
 t2	mr_y_qc__raw__smri__t2	exact	mr_y_qc__raw__smri__t2__intensity__brain__ok_snr		raw QC, over the ok series
-t2	mahal	mahal	sMRI_T2w_mdist		Mahalanobis distance
-t2	mahal	mahal	sMRI_T2w_nanfrac		Mahalanobis NaN fraction
+t2	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__t2_score		Mahalanobis distance
+t2	mr_y_qc__outlier	exact	mr_y_qc__outlier__smri__t2__miss_prop		proportion of its input values missing
 dmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__dmri__b0__unwarp_indicator		post QC
 dmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__dmri__b0_rms		post QC
 dmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__dmri__rigid_score		post QC
@@ -216,10 +213,10 @@ dmri	mr_y_qc__raw__dmri	exact	mr_y_qc__raw__dmri__fov__cutoff__ok_max		raw QC, o
 dmri	mr_y_qc__mot	exact	mr_y_qc__mot__dmri__mot_mean		motion
 dmri	mr_y_qc__mot	exact	mr_y_qc__mot__dmri__rotat_mean		motion
 dmri	mr_y_qc__mot	exact	mr_y_qc__mot__dmri__trans_mean		motion
-dmri	mahal	mahal	dMRI_DTI_mdist		Mahalanobis distance
-dmri	mahal	mahal	dMRI_DTI_nanfrac		Mahalanobis NaN fraction
-dmri	mahal	mahal	dMRI_RSI_mdist		Mahalanobis distance
-dmri	mahal	mahal	dMRI_RSI_nanfrac		Mahalanobis NaN fraction
+dmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__dmri__dti_score		Mahalanobis distance
+dmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__dmri__dti__miss_prop		proportion of its input values missing
+dmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__dmri__rsi_score		Mahalanobis distance
+dmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__dmri__rsi__miss_prop		proportion of its input values missing
 fmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__fmri__b0__unwarp_indicator		post QC
 fmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__fmri__b0_rms		post QC
 fmri	mr_y_qc__post__aut	exact	mr_y_qc__post__aut__fmri__inter__temp__snr_mean		post QC
@@ -429,21 +426,27 @@ fmri	mr_y_qc__mot	exact	mr_y_qc__mot__rsfmri__rotat__zdir__censor_mean	rest	moti
 fmri	mr_y_qc__mot	exact	mr_y_qc__mot__tfmri__mid__mot__fdsub__09_mean	mid	motion, deconvolution frames
 fmri	mr_y_qc__mot	exact	mr_y_qc__mot__tfmri__sst__mot__fdsub__09_mean	sst	motion, deconvolution frames
 fmri	mr_y_qc__mot	exact	mr_y_qc__mot__tfmri__nback__mot__fdsub__09_mean	nback	motion, deconvolution frames
-fmri	mahal	mahal	rsfMRI_corr_mdist	rest	Mahalanobis distance
-fmri	mahal	mahal	rsfMRI_corr_nanfrac	rest	Mahalanobis NaN fraction
-fmri	mahal	mahal	rsfMRI_subcort_mdist	rest	Mahalanobis distance
-fmri	mahal	mahal	rsfMRI_subcort_nanfrac	rest	Mahalanobis NaN fraction
-fmri	mahal	mahal	rsfMRI_var_mdist	rest	Mahalanobis distance
-fmri	mahal	mahal	rsfMRI_var_nanfrac	rest	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_MID_mdist	mid	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_MID_nanfrac	mid	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_MID_corr_mdist	mid	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_MID_corr_nanfrac	mid	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_SST_mdist	sst	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_SST_nanfrac	sst	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_SST_corr_mdist	sst	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_SST_corr_nanfrac	sst	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_nBack_mdist	nback	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_nBack_nanfrac	nback	Mahalanobis NaN fraction
-fmri	mahal	mahal	tfMRI_nBack_corr_mdist	nback	Mahalanobis distance
-fmri	mahal	mahal	tfMRI_nBack_corr_nanfrac	nback	Mahalanobis NaN fraction
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__corr__gpnet_score	rest	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__corr__gpnet__miss_prop	rest	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__corr__gpnet__aseg_score	rest	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__corr__gpnet__aseg__miss_prop	rest	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__var_score	rest	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__rsfmri__var__miss_prop	rest	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__beta_score	mid	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__beta__miss_prop	mid	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__corr_score	mid	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__corr__miss_prop	mid	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__var_score	mid	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__mid__var__miss_prop	mid	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__beta_score	sst	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__beta__miss_prop	sst	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__corr_score	sst	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__corr__miss_prop	sst	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__var_score	sst	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__sst__var__miss_prop	sst	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__beta_score	nback	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__beta__miss_prop	nback	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__corr_score	nback	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__corr__miss_prop	nback	proportion of its input values missing
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__var_score	nback	Mahalanobis distance
+fmri	mr_y_qc__outlier	exact	mr_y_qc__outlier__tfmri__nback__var__miss_prop	nback	proportion of its input values missing

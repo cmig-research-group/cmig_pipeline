@@ -182,12 +182,8 @@ function [fname_out,fname_B0dx,fname_qmat] = dti_correct_data(fname,varargin)
 %     along phase encode direction
 %
 % Created:  02/23/10 by Don Hagler
-% Prev Mod: 09/09/19 by Don Hagler
-% Prev Mod: 10/01/21 by Don Hagler
-% Prev Mod: 12/09/24 by Don Hagler
-% Prev Mod: 08/12/26 by Don Hagler
-% Prev Mod: 08/20/2026 by Don Hagler
-% Last Mod: 08/26/2026 by Don Hagler
+% Prev Mod: 08/26/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -645,7 +641,8 @@ function save_censor_result(parms)
       imagesc(parms.DTfit.censor_err,[0,10]);
       print(gcf,'-dtiff',fname_plot_err);
       close(gcf);
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       fprintf('%: WARNING: failed to save censor_mat and censor_err images:\n%s\n',...
         mfilename,lasterr);
     end;

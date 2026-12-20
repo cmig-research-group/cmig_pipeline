@@ -39,9 +39,8 @@ function mmil_subplots(fnamelist,varargin)
 %    {default: 0}
 %    
 % Created:  05/29/12 by Vijay Venkatraman
-% Prev Mod: 11/05/17 by Don Hagler
-% Prev Mod: 02/13/20 by Don Hagler
-% Last Mod: 11/12/21 by Don Hagler
+% Prev Mod: 11/12/21 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %% todo: option for cropping
@@ -168,6 +167,7 @@ return;
 
 function img = extract_slice(vol,plane,slice_fract)
   dim = size(vol);
+  dim(end+1:3) = 1; % size drops trailing singleton dims (single-slice volume)
   s = choose_slice(dim,plane,slice_fract);
   switch plane
     case 'COR'

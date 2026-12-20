@@ -13,7 +13,8 @@ function [fs_version,fs_build] = cmig_get_fs_ver(fspath)
 %     e.g., freesurfer-linux-centos7_x86_64-7.1.1-20200723-8b40551
 %
 % Created:  11/04/2025 by Don Hagler
-% Last Mod: 04/24/2026 by Don Hagler
+% Prev Mod: 04/24/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 fs_version = []; fs_build = [];
@@ -34,7 +35,8 @@ if ~isempty(fspath)
         else
           fprintf('%s: WARNING: failed to determine FreeSurfer version from build stamp\n',mfilename);
         end
-      catch
+      catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         fprintf('%s: WARNING: failed to read build stamp from %s\n',mfilename,fname_build);
       end
     else

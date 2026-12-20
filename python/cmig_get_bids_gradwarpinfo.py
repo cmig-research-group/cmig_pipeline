@@ -32,9 +32,10 @@ Emits
                         1d: through-plane (z) gradwarp only
                         2d: in-plane gradwarp only
                         3d: full 3D gradwarp
-    isocenter=0 or 1  : whether the image center is the isocenter of the magnet
-                        0: the image center is not assumed to be the isocenter
-                        1: the image center is assumed to be the isocenter
+    isocenter=0 or 1  : whether the image center is taken as the magnet isocenter
+                        0: the image header is used (TablePosition all zero, not GE)
+                        1: the image center is taken as the isocenter (all GE, and
+                           TablePosition not all zero)
     gw_field_L=<path> : full path to the gradient nonlinearity field L, MGH format
     gw_field_P=<path> : full path to the gradient nonlinearity field P, MGH format
     gw_field_H=<path> : full path to the gradient nonlinearity field H, MGH format
@@ -46,7 +47,7 @@ already applied 3D correction); 1 with an ERROR on stderr when the sidecar does
 not determine a configuration.
 
 Created:  10/05/2026 by Diliana Pecheva
-Last mod: 11/02/2026 by Don Hagler
+Last mod: 12/18/2026 by Don Hagler
 
 Renamed from gradwarp_args.py (abcd_preproc 81210b9)
 """
@@ -151,18 +152,26 @@ def _require(info, key):
 #   DIS2D = 2D in-plane correction applied
 #   DIS3D = 3D correction applied
 # None means the scanner corrected everything and no gradwarp is needed.
+# These are the Types that agree with NonlinearGradientCorrection true.
 UNWARPFLAG_BY_TYPE = {
-    "ND":    0,      # nothing done      -> unwarp 3D
     "1D":    2,      # scanner did z     -> in-plane left
     "2D":    1,      # scanner did plane -> z left
     "DIS2D": 1,
     "3D":    None,   # fully corrected
     "DIS3D": None,
 }
+# Types that agree with NonlinearGradientCorrection false ("" = Type absent)
+NO_CORRECTION_TYPES = ("", "ND", "NONE")
 
 
 def get_unwarpflag(info):
     """0/1/2 = unwarp needed; None = no gradwarp to apply.
+
+    NonlinearGradientCorrection and NonlinearGradientCorrectionType must agree:
+    false with ND, None or no Type gives 0 (unwarp 3D); true with a Type of
+    UNWARPFLAG_BY_TYPE gives its value. The one disagreement accepted is false
+    with Type 3D (the GE DV29 and MR30 anatomy): no unwarp. Any other
+    combination raises.
 
     Philips sidecars carry no NonlinearGradientCorrection field. There are no
     Philips grad fields to apply either, so this warns and returns None rather
@@ -180,19 +189,39 @@ def get_unwarpflag(info):
                 "no gradwarp correction to apply", stacklevel=2)
             return None
         raise GradwarpError("sidecar has no NonlinearGradientCorrection field")
-    if not info["NonlinearGradientCorrection"]:
+    corrected = info["NonlinearGradientCorrection"]
+    # a bool, not a string such as "false", which would read as true
+    if not isinstance(corrected, bool):
+        raise GradwarpError(
+            f"NonlinearGradientCorrection {corrected!r} is not true or false")
+    raw = info.get("NonlinearGradientCorrectionType")
+    kind = "" if raw is None else str(raw).strip().upper()
+    # Type "3D" means the full correction was applied on the scanner, even
+    # where NonlinearGradientCorrection is false (GE DV29 and MR30)
+    if kind == "3D":
+        return None
+    if not corrected:
+        if kind not in NO_CORRECTION_TYPES:
+            raise GradwarpError(
+                "NonlinearGradientCorrection false disagrees with "
+                f"NonlinearGradientCorrectionType {raw!r}")
         return 0
-    raw = _require(info, "NonlinearGradientCorrectionType")
-    kind = str(raw).strip().upper()
-    # Membership test, not .get(): None is a meaningful value in the table, so
-    # a default would conflate "fully corrected" with "unrecognised token".
+    if kind in NO_CORRECTION_TYPES:
+        raise GradwarpError(
+            "NonlinearGradientCorrection true disagrees with "
+            f"NonlinearGradientCorrectionType {raw!r}")
     if kind not in UNWARPFLAG_BY_TYPE:
         raise GradwarpError(f"unrecognised NonlinearGradientCorrectionType {raw!r}")
     return UNWARPFLAG_BY_TYPE[kind]
 
 
 def get_isoctrflag(info):
-    """0 when scanning at isocenter, 1 otherwise. Passed to --isocenter as-is."""
+    """1 when the image center is taken as the magnet isocenter (isocenter
+    scanning), 0 when the header is used. Passed to --isocenter as-is."""
+    # GE always scans at isocenter, and GE DV25 sidecars have TablePosition
+    # [0 0 0] whatever the table position, so 1 for all GE
+    if str(info.get("Manufacturer", "")).upper().startswith("GE"):
+        return 1
     pos = _require(info, "TablePosition")
     if not isinstance(pos, (list, tuple)):
         pos = [pos]

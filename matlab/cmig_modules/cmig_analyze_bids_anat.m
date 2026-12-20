@@ -25,28 +25,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_anat(participant_id,session
 %   errmsg: error message string (empty if no error)
 %
 % Created:  10/24/2025 by Don Hagler
-% Prev Mod: 11/18/2025 by Don Hagler
-% Prev Mod: 04/17/2026 by Don Hagler
-% Prev Mod: 04/24/2026 by Don Hagler
-% Prev Mod: 04/29/2026 by Don Hagler
-% Prev Mod: 05/26/2026 by Don Hagler
-% Prev Mod: 05/28/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 08/28/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/28/2026 by Don Hagler
-% Prev Mod: 10/21/2026 by Don Hagler
-% Prev Mod: 10/26/2026 by Don Hagler
-% Prev Mod: 11/06/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/12/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -733,6 +713,7 @@ function [errcode,errmsg] = create_aseg_roigroups(parms)
       end
     end
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errmsg = sprintf('aseg roigroup mask creation failed: %s',me.message);
     fprintf('%s: ERROR: %s\n',mfilename,errmsg);
     errcode = 1;
@@ -777,6 +758,7 @@ function [errcode,errmsg] = aseg_analysis(parms)
         'verbose',1,...
         'forceflag',parms.forceflag);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('aseg analysis failed for %s: %s',...
         parms.proc_outputlist{i},me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -810,6 +792,7 @@ function [errcode,errmsg] = cortsurf_analysis(parms)
           'hemilist',parms.hemilist,...
           'forceflag',parms.forceflag);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         errmsg = sprintf('cortsurf analysis failed for %s: %s',meas,me.message);
         fprintf('%s: ERROR: %s\n',mfilename,errmsg);
         errcode = 1;
@@ -865,6 +848,7 @@ function [errcode,errmsg] = smooth_cortvol(parms)
           'forceflag',parms.forceflag);
       end
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('failed to smooth cortvol: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;
@@ -892,6 +876,7 @@ function [errcode,errmsg] = aparc_surf_analysis(parms,meas)
             'fname_aparc',fname_aparc,...
             'verbose',1);
         catch me
+          if cmig_is_resource_error(me), rethrow(me); end
           errmsg = sprintf('aparc surf analysis failed for %s %s: %s',...
             meas,aparc_infix,me.message);
           fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -937,6 +922,7 @@ function [errcode,errmsg] = gwc_analysis(parms)
           'verbose',1,...
           'forceflag',parms.forceflag);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         errmsg = sprintf('gwc analysis failed for %s: %s',...
           parms.proc_outputlist{i},me.message);
         fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -970,6 +956,7 @@ function [errcode,errmsg] = fuzzy_analysis(parms)
         'hemilist',parms.hemilist,...
         'forceflag',parms.forceflag);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('fuzzy resampling failed for %s: %s',meas,me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1; return;
@@ -986,6 +973,7 @@ function [errcode,errmsg] = fuzzy_analysis(parms)
             'weights_thresh',parms.weights_thresh,...
             'verbose',1);
         catch me
+          if cmig_is_resource_error(me), rethrow(me); end
           errmsg = sprintf('fuzzy ROI analysis failed for %s: %s',meas,me.message);
           fprintf('%s: ERROR: %s\n',mfilename,errmsg);
           errcode = 1; return;
@@ -1017,6 +1005,7 @@ function [errcode,errmsg] = fuzzy_analysis(parms)
           'weights_thresh',parms.weights_thresh,...
           'verbose',1);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         errmsg = sprintf('fuzzy ROI analysis failed for cortvol: %s',me.message);
         fprintf('%s: ERROR: %s\n',mfilename,errmsg);
         errcode = 1; return;
@@ -1046,6 +1035,7 @@ function [errcode,errmsg] = fuzzy_analysis(parms)
           'hemilist',parms.hemilist,...
           'forceflag',parms.forceflag);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         errmsg = sprintf('fuzzy resampling failed for %s: %s',...
           parms.proc_outputlist{i},me.message);
         fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -1064,6 +1054,7 @@ function [errcode,errmsg] = fuzzy_analysis(parms)
               'weights_thresh',parms.weights_thresh,...
               'verbose',1);
           catch me
+            if cmig_is_resource_error(me), rethrow(me); end
             errmsg = sprintf('fuzzy ROI analysis failed for %s: %s',...
               parms.proc_outputlist{i},me.message);
             fprintf('%s: ERROR: %s\n',mfilename,errmsg);

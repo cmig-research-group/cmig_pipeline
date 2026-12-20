@@ -161,6 +161,9 @@ Modules (each one step of one session, at the participant level):
   cmig_check_event_pcqc      protocol compliance merged with raw data QC
   cmig_postqc_bids_anat, cmig_postqc_bids_func, cmig_postqc_bids_dwi,
     cmig_postqc_bids_fsurf, cmig_postqc_bids_fmap
+  cmig_reg_bids              registration to the TractQuant atlas and the
+                             tfMRI maps warped to it (in the pipeline after
+                             analyze_dwi, unless --reg_flag 0)
 
 Group level (across sessions; without --module, tabdat then concat):
   cmig_compile_bids_tabdat   the per-session tables of the raw data QC,
@@ -251,6 +254,8 @@ root is a BIDS derivatives directory (with its dataset_description.json):
   freesurfer      --fsurf_rootdir     FreeSurfer recons, one per session
   cmig_analysis   --analysis_rootdir  analysis results
   cmig_postqc     --postqc_rootdir    post-processing QC
+  cmig_reg        --reg_rootdir       TractQuant atlas registration (the
+                                      voxelwise_* concat datatypes read it)
   tabulated       --tabulated_dir     group level: the compiled tables
   concatenated    --concat_dir        group level: the concatenated files
 Each step is given the roots it reads and the one it writes under its own
@@ -296,7 +301,8 @@ errmsg record what wrote the file, n/a where a value does not apply:
                       fsl_version, afni_version, ants_version, c3d_version,
                       mcr_version, tortoise_version, synb0_version,
                       bids_validator_version, deno_version, atlases_version,
-                      gradient_distortion_fields_version, python_version
+                      atlas_mint_version, gradient_distortion_fields_version,
+                      python_version
 Run outside the image (no versions.json), the package columns are n/a.
 
 
@@ -432,6 +438,10 @@ Examples (paths under each root, from sub-<label>/ses-<label>/):
     func/<s>_task-rest_atlas-gpaseg_corrmat.tsv
     dwi/<s>_atlas-at_dtiFA.tsv, dwi/<s>_motionqc.tsv
     atlas-at_dseg.tsv (at the root)
+  cmig_reg (one MAT v7.3 file per variable, variable measmat)
+    dwi/<s>_atlas-abcd3_dtiFA.mat, anat/<s>_atlas-abcd3_nu.mat
+    func/<s>_task-mid_run-01_atlas-abcd3_desc-allvn_beta.mat
+    warp/<s>_atlas-abcd3_corrvec.mat
   cmig_postqc
     func/<s>_desc-bold_postqc.tsv, func/<s>_desc-inter_tsnr.jpg
     func/<s>_space-T1w_desc-meanNorm_boldref.nii.gz
@@ -492,10 +502,14 @@ code written at UC San Diego (2006 to April 2025) is Copyright The Regents
 of the University of California, under UC San Diego's notice for
 educational, research and non-profit use; the code written since at the
 J. Craig Venter Institute is under the PolyForm Noncommercial License
-1.0.0. The brain atlases (2010-2020) and the gradient nonlinearity maps
-(2006-2025), made at UC San Diego, are Copyright The Regents of the
+1.0.0. The brain atlases (2010-2020), the MINT ABCD atlas (2010-2022)
+and the gradient nonlinearity maps (2006-2025), made at UC San Diego, are
+Copyright The Regents of the
 University of California, under UC San Diego's notice adapted for works,
-for educational, research and non-profit use.
+for educational, research and non-profit use. Third-party code in the app
+(FreeSurfer's MATLAB functions, Dirk-Jan Kroon's demon registration, R.
+Moddemeijer's mutual information functions, Peder Axensten's readtext) is
+under its own license, given in section A of LICENSE.txt.
 
 
 9. Acknowledgments
@@ -526,3 +540,8 @@ Code shared by others:
     Michigan; MID), Nback_scanner.py by Eric Feczko (OHSU; n-back),
     make-SST-refs.py by Michael Riedel (FIU; SST), and python code by Sage
     Hahn (UVM; SST glitch and violator variables).
+  The nonlinear registration uses Dirk-Jan Kroon's demon registration
+    (MATLAB Central File Exchange).
+  mmil_information.m and mmil_histogram2.m are based on R. Moddemeijer's
+    information.m and histogram2.m; mmil_readtext.m is Peder Axensten's
+    readtext (MATLAB Central File Exchange).

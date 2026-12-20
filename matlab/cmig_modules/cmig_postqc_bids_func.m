@@ -54,8 +54,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_func(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 11/30/2026 by Don Hagler
-% Last Mod: 12/09/2026 by Don Hagler
+% Prev Mod: 12/09/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -494,6 +494,7 @@ function [stdev_row,scan_rms_vals,scan_corr_vals,scan_com_dists,fname_brain,errc
           'M_reg',M_T1_to_EPI,'interpm',2,'bclamp',1);
         fs_save_nifti(vol_res,fname_mean_norm_res,M_res);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         tmp_errmsg = sprintf('failed to resample normalized interscan mean to T1w space: %s',...
           me.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
@@ -573,6 +574,7 @@ function [fwhm_proc,fwhm_dt,errmsg] = calc_func_fwhm(parms,fname_brain)
           'outstem',sprintf('%s_%s',fstem,arms{a,1}),...
           'detrend_flag',arms{a,2},'verbose',0,'forceflag',parms.forceflag);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         tmp_errmsg = sprintf('FWHM (%s) failed for %s: %s',arms{a,1},fstem,me.message);
         fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -605,7 +607,8 @@ function skipTRs = get_skipTRs(parms)
       scan_info = jsondecode(fileread(fname_info));
       p = mmil_parms2args(parms,{'skipTRs_GE_DV25','skipTRs_GE','skipTRs_Philips','skipTRs_Siemens'});
       skipTRs = cmig_set_abcd_skipTRs(scan_info,p{:});
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
     break;
   end
@@ -624,7 +627,8 @@ function M_T1_to_EPI = get_M_T1_to_EPI(parms)
     try
       json = jsondecode(fileread(fname_info));
       M_T1_to_EPI = cmig_get_reg_T1w(json);
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
     if ~isempty(M_T1_to_EPI), break; end
   end
@@ -674,7 +678,8 @@ function revflags = get_func_revflags(parms)
       if ~isempty(post)
         revflags(f) = post;
       end
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
   end
 return;
@@ -761,7 +766,8 @@ function row = add_proc_info(row,fname_info)
   info = [];
   try
     info = jsondecode(fileread(fname_info));
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
   tags = {...
     'B0UnwarpFieldMapFallback','mr_y_qc__post__series__b0__fallback_indicator';...
@@ -983,7 +989,8 @@ function space_ref = get_ref_space(fname_ref)
   if ~exist(fname_json,'file'), return; end
   try
     ref_info = jsondecode(fileread(fname_json));
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if isfield(ref_info,'SpatialReference') && ~isempty(ref_info.SpatialReference)

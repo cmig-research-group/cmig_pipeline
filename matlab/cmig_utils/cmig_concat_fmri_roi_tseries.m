@@ -56,18 +56,8 @@ function cmig_concat_fmri_roi_tseries(fnames_data,fnames_motion,fnames_events,in
 %     {default = 0}
 %
 % Created:  05/07/2026 by Don Hagler
-% Prev Mod: 05/14/2026 by Don Hagler
-% Prev Mod: 05/20/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 09/07/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/16/2026 by Don Hagler
-% Prev Mod: 09/17/2026 by Don Hagler
-% Prev Mod: 10/16/2026 by Don Hagler
-% Prev Mod: 11/02/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 12/16/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -235,11 +225,12 @@ if ~exist(parms.fname_out,'file') || parms.forceflag
   end
 
   % initialize output matrices
-  censvec          = false(nruns,ndirs,ntpoints);
+  % the padding after a shorter run is NaN in the data and censored
+  censvec          = true(nruns,ndirs,ntpoints);
   % the refit in cmig_task_predicted belongs on the deconvolution's frames,
   %   not the correlation's, so a second vector is built here where the
   %   motion and the censoring call already are
-  censvec_deconv   = false(nruns,ndirs,ntpoints);
+  censvec_deconv   = true(nruns,ndirs,ntpoints);
   datamat_tsdata   = NaN([nruns,ndirs,ntpoints,nroi],'single');
   datamat_motion   = NaN([nruns,ndirs,ntpoints,nmot],'single');
   datamat_onset    = NaN([nruns,ndirs,ntpoints,nstim],'single');

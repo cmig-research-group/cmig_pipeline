@@ -67,12 +67,8 @@ function cmig_calc_fmri_ico_corr(varargin)
 %     {default = 0}
 %
 % Created:  06/22/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 08/10/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 10/13/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 12/16/2026 by Don Hagler
+% Last Mod: 12/17/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -232,8 +228,9 @@ if ~exist(fname_out,'file') || parms.forceflag
   maxtransvec = nan(ndirs,1,'single');
   maxfdvec = nan(ndirs,1,'single');
 
-  % which vertices have no NaN timepoints
-  defmat = isfinite(sum(data.datamat_tsdata,3));
+  % which vertices have no NaN in each run's own frames
+  [defmat,nframes_run] = cmig_check_fmri_run_data(data.datamat_tsdata,...
+    data.datamat_motion);
 
   % loop over visits
   for d=1:ndirs
@@ -268,11 +265,12 @@ if ~exist(fname_out,'file') || parms.forceflag
           mfilename,d,ndirs,s,VisitID);
         continue;
       end
-      % extract data for this run
-      tdata(r).roi_data = squeeze(data.datamat_tsdata(s,d,:,:));
+      % extract data for this run, without the padding
+      nf = nframes_run(s,d);
+      tdata(r).roi_data = squeeze(data.datamat_tsdata(s,d,1:nf,:));
       % concatenate ROI data with ico data for GSR
       if parms.roi_flag
-        tdata(r).roi_data = cat(2,tdata(r).roi_data,squeeze(roi_data.datamat_tsdata(s,d,:,:)));
+        tdata(r).roi_data = cat(2,tdata(r).roi_data,squeeze(roi_data.datamat_tsdata(s,d,1:nf,:)));
         % combine vtxnames and roinames
         tdata(r).roinames = cat(2,vtxnames,roinames);
       else
@@ -284,12 +282,12 @@ if ~exist(fname_out,'file') || parms.forceflag
           error('task_residual_flag = %d, but datamat_design is missing',...
             parms.task_residual_flag);
         end
-        tdata(r).X = squeeze(data.datamat_design(s,d,:,:));
+        tdata(r).X = squeeze(data.datamat_design(s,d,1:nf,:));
         tdata(r).ind_stim = data.stimregs;
       end
-      tdata(r).motion_data = squeeze(data.datamat_motion(s,d,:,:));
+      tdata(r).motion_data = squeeze(data.datamat_motion(s,d,1:nf,:));
       tdata(r).TR = data.TR;
-      tdata(r).numTRs = data.ntpoints;
+      tdata(r).numTRs = nf;
       tdata(r).ntpoints = size(tdata(r).roi_data,1);
       tdata(r).time = [0:(tdata(r).ntpoints-1)]*tdata(r).TR;
       if isempty(tdata(r).roi_data)
@@ -297,14 +295,28 @@ if ~exist(fname_out,'file') || parms.forceflag
         tdata(r).roi_data_censored = [];
       else
         % pre-computed censoring
-        tdata(r).ind_valid = find(~squeeze(data.censvec(s,d,:)));
+        tdata(r).ind_valid = find(~squeeze(data.censvec(s,d,1:nf)));
         % the refit's frames: the deconvolution censors looser than the
         %   correlation and only the refit should use them. ind_valid stays the
         %   correlation's, four other consumers reading it
-        tdata(r).ind_valid_deconv = find(~squeeze(data.censvec_deconv(s,d,:)));
+        tdata(r).ind_valid_deconv = find(~squeeze(data.censvec_deconv(s,d,1:nf)));
         tdata(r).roi_data_censored = tdata(r).roi_data(tdata(r).ind_valid,:);
-        [tdata(r).motion_stats,tdata(r).motion_fd,~,tdata(r).motion_fdmat] = mmil_motion_stats(tdata(r).motion_data,...
-          parms.motion_radius,parms.motion_absflag,parms.censor_thresh,parms.motion_nodyflag,[],parms.motion_gradflag);
+        [tdata(r).censor_tseries,tdata(r).motion_fd,tdata(r).motion_fdmat,tdata(r).motion_stats] = ...
+          mmil_censor_motion(tdata(r).motion_data,...
+            parms.censor_thresh,parms.contig_thresh,...
+            parms.motion_radius,parms.motion_absflag,...
+            parms.motion_nodyflag,parms.motion_gradflag);
+        tdata(r).ind_first = 1;
+        if isfield(data,'motion_fd')
+          % trimmed frames are not in their original order, so use the values
+          %   from before trimming; all have passed contig_thresh
+          tdata(r).motion_fd = reshape(data.motion_fd(s,d,1:nf),[nf,1]);
+          tdata(r).motion_fdmat = reshape(data.motion_fdmat(s,d,1:nf,:),nf,[]);
+          tdata(r).censor_tseries = tdata(r).motion_fd > parms.censor_thresh;
+          tdata(r).motion_stats.subthresh_nvols = ...
+            sum(tdata(r).motion_fd < parms.censor_thresh);
+          tdata(r).ind_first = find(data.first_frame(s,d,1:nf));
+        end
       end
       r = r + 1;
     end
@@ -373,9 +385,9 @@ if ~exist(fname_out,'file') || parms.forceflag
       if parms.roi_flag, tD = tD(:,1:nverts); end
       %% NOTE: first frame FD always 0 if gradflag = 0
       %%       exclude from calculation of mean FD for compatibility with mmil_motion_stats
-      % create masking variable to exclude first frame
-      tm_uncensored = ~ismember([1:size(tdata(r).roi_data,1)]',1);
-      tm_censored = ~ismember(tdata(r).ind_valid,1);
+      % create masking variable to exclude first frame of each run
+      tm_uncensored = ~ismember([1:size(tdata(r).roi_data,1)]',tdata(r).ind_first);
+      tm_censored = ~ismember(tdata(r).ind_valid,tdata(r).ind_first);
       % get uncensored and censored fd
       tfd_uncensored = tdata(r).motion_fd;
       tfd_censored = tdata(r).motion_fd(tdata(r).ind_valid);

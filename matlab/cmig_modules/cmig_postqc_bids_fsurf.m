@@ -31,20 +31,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fsurf(participant_id,session
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/18/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 07/09/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/12/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 10/12/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -256,6 +244,7 @@ function [fsurf_qcinfo,errcode,errmsg] = check_fsurf_input(fsurf_qcinfo,parms)
         input_match = 0;
       end
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('input match check failed: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;
@@ -287,6 +276,7 @@ function [fsurf_qcinfo,errcode,errmsg] = check_fsurf_topofix(fsurf_qcinfo,parms)
     try
       num_defects = fs_euler(subj,subjdir,parms.tmpdir,parms.verbose);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errmsg = sprintf('fs_euler failed: %s',me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       errcode = 1;

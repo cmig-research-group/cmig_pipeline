@@ -39,8 +39,8 @@ function [outdir,errcode,errmsg] = cmig_concat_smri_surfaces(participant_id,sess
 %   by cmig_concat_smri_measures
 %
 % Created:  08/28/2026 by Don Hagler
-% Prev Mod: 08/28/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -96,9 +96,10 @@ for hemii = 1:length(parms.hemilist)
       try
         vals = fs_read_surf(fname);
         vals = vals.vertices(1:nverts,:);
-      catch
+      catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         errcode = 1;
-        errmsg = sprintf('corrupted file %s',fname);
+        errmsg = sprintf('corrupted file %s: %s',fname,me.message);
         fprintf('%s: ERROR: %s\n',mfilename,errmsg);
         return;
       end

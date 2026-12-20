@@ -41,8 +41,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_dwi(participant_id,session_i
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 11/20/2026 by Don Hagler
-% Last Mod: 11/30/2026 by Don Hagler
+% Prev Mod: 11/30/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -489,7 +489,8 @@ function direction = get_dwi_direction(fname,fname_info)
     else
       direction = 'PA';
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 return;
 

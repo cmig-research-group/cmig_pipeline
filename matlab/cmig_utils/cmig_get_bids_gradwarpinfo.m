@@ -35,8 +35,8 @@ function [gwtype,unwarpflag,isoctrflag] = cmig_get_bids_gradwarpinfo(scan_info)
 %      1: scanning off-isocenter
 %
 % Created:  08/06/2025 by Don Hagler
-% Prev Mod: 10/06/2025 by Don Hagler
-% Last Mod: 08/19/2026 by Don Hagler
+% Prev Mod: 08/19/2026 by Don Hagler
+% Last Mod: 12/18/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -117,7 +117,11 @@ function unwarpflag = get_unwarpflag(scan_info)
   %   as no additional unwarp required, which is correct for Philips, where the
   %   correction is applied on the scanner, and is the safe default otherwise
   if ~isfield(scan_info,'NonlinearGradientCorrection'), return; end
-  if ~scan_info.NonlinearGradientCorrection
+  % NOTE: Type "3D" means the full correction was applied on the scanner,
+  %   even where NonlinearGradientCorrection is false (GE DV29 and MR30)
+  if strcmp(mmil_getfield(scan_info,'NonlinearGradientCorrectionType',''),'3D')
+    unwarpflag = NaN; % no additional unwarp required
+  elseif ~scan_info.NonlinearGradientCorrection
     unwarpflag = 0; % unwarp 3D
   else
     switch mmil_getfield(scan_info,'NonlinearGradientCorrectionType','')
@@ -135,7 +139,11 @@ return;
 
 function isoctrflag = get_isoctrflag(scan_info)
   isoctrflag = NaN;
-  if all(scan_info.TablePosition==0)    
+  % NOTE: GE always scans at isocenter, and GE DV25 sidecars have
+  %   TablePosition [0 0 0] whatever the table position, so 1 for all GE
+  if ~isempty(regexpi(mmil_getfield(scan_info,'Manufacturer',''),'^GE'))
+    isoctrflag = 1;
+  elseif all(scan_info.TablePosition==0)
     isoctrflag = 0;
   else
     isoctrflag = 1;

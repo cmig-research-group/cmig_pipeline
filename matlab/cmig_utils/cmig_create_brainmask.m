@@ -8,7 +8,8 @@ function fname_mask = cmig_create_brainmask(fname,varargin)
 %   'synthstrip_flag': [0|1] use SynthStrip for brain masking; otherwise use FSL BET
 %     {default = 1}
 %   'warning_flag': [0|1] if 1, warn and return [] on failure; if 0, throw error
-%     library errors always rethrow regardless of warning_flag
+%     library errors and resource errors (cmig_is_resource_error) always
+%     rethrow regardless of warning_flag
 %     {default = 0}
 %   'outdir': output directory
 %     {default = []}
@@ -23,9 +24,8 @@ function fname_mask = cmig_create_brainmask(fname,varargin)
 %     {default = 0}
 %
 % Created:  05/19/2026 by Don Hagler
-% Prev Mod: 05/19/2026 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Last Mod: 08/05/2026 by Don Hagler
+% Prev Mod: 08/05/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -52,6 +52,7 @@ if parms.synthstrip_flag
       'binarize_flag',parms.binarize_flag,...
       'verbose',parms.verbose,'forceflag',parms.forceflag);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     if ~isempty(strfind(me.message,'error while loading shared libraries'))
       rethrow(me);
     end
@@ -69,6 +70,7 @@ else
       'binarize_flag',parms.binarize_flag,...
       'verbose',parms.verbose,'forceflag',parms.forceflag);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     if parms.warning_flag
       fprintf('%s: WARNING: %s\n',mfilename,me.message);
       return;

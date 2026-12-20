@@ -10,8 +10,8 @@ function errcode = cmig_resamp_surfs(fspath,outdir,forceflag)
 %     {default = 0}
 %
 % Created:  10/31/2025 by Don Hagler
-% Prev Mod: 11/04/2025 by Don Hagler
-% Last Mod: 07/13/2026 by Don Hagler
+% Prev Mod: 07/13/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -60,6 +60,9 @@ for h=1:length(hemilist)
         fname_atlas_reg,fname_subj_reg,fname_in,fname_out);
       [s,r] = mmil_unix(cmd);
       if s
+        % a resource failure (e.g. out of memory) stops the module
+        msg = sprintf('cmd %s failed (exit status %d):\n%s',cmd,s,r);
+        if cmig_is_resource_error(msg), error('%s: %s',mfilename,msg); end
         fprintf('%s: WARNING: cmd %s failed:\n%s\n',mfilename,cmd,r);
         errcode = 1;
         return;

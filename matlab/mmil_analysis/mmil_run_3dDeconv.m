@@ -1,5 +1,5 @@
-function [output,errcode] = mmil_run_3dDeconv(fnames_in,varargin)
-%function [output,errcode] = mmil_run_3dDeconv(fnames_in,varargin)
+function [output,errcode,errmsg] = mmil_run_3dDeconv(fnames_in,varargin)
+%function [output,errcode,errmsg] = mmil_run_3dDeconv(fnames_in,varargin)
 %
 % Purpose: write and execute a single AFNI 3dDeconvolve (or 3dREMLfit) shell
 %   script for a single set of input files
@@ -86,12 +86,11 @@ function [output,errcode] = mmil_run_3dDeconv(fnames_in,varargin)
 % Output:
 %   output: struct containing output file names
 %   errcode: [0|1] whether there was an error running 3dDeconvolve
+%   errmsg: the error and the ERROR lines of the 3dDeconvolve output
 %
 % Created:  04/09/26 by Don Hagler
-% Prev Mod: 05/11/26 by Don Hagler
-% Prev Mod: 06/29/26 by Don Hagler
-% Prev Mod: 07/02/26 by Don Hagler
-% Last Mod: 10/08/26 by Don Hagler
+% Prev Mod: 10/08/26 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -103,7 +102,7 @@ function [output,errcode] = mmil_run_3dDeconv(fnames_in,varargin)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-output = []; errcode = 0;
+output = []; errcode = 0; errmsg = [];
 if ~mmil_check_nargs(nargin,1), return; end
 
 parms = mmil_args2parms(varargin,{ ...
@@ -418,10 +417,10 @@ if ~exist(parms.deconvscript,'file') || ~exist_flag || parms.forceflag
   if status
     if ~isempty(regexp(result,'Insufficient data'))
       fprintf('%s: ERROR: insufficient data for GLM\n',mfilename);
-      errcode = 1; return;
+      errcode = 1; errmsg = deconv_errmsg('insufficient data for GLM',result); return;
     elseif ~isempty(regexp(result,'Implies strong collinearity in the matrix columns!'))
       fprintf('%s: ERROR: collinearity error for GLM\n',mfilename);
-      errcode = 1; return;
+      errcode = 1; errmsg = deconv_errmsg('collinearity error for GLM',result); return;
     else
       error('%s: failed to run shell script %s\n%s',mfilename,parms.deconvscript,result);
     end
@@ -465,3 +464,11 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+function errmsg = deconv_errmsg(msg,result)
+  % the 3dDeconvolve output lines that name an error, appended to msg
+  lines = regexp(result,'[^\n]*ERROR[^\n]*','match');
+  if ~isempty(lines)
+    msg = sprintf('%s: %s',msg,strjoin(strtrim(lines),' '));
+  end
+  errmsg = msg;
+return;

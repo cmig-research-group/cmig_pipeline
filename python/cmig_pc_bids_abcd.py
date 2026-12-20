@@ -16,7 +16,8 @@ Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/15/2026 by Don Hagler
 Prev mod: 11/18/2026 by Don Hagler
 Prev mod: 12/09/2026 by Don Hagler
-Last mod: 12/10/2026 by Don Hagler
+Prev mod: 12/10/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 
 import argparse
@@ -543,7 +544,8 @@ def get_nifti_shape(nii_path):
     try:
         return nib.load(nii_path).shape
     except Exception as err:
-        msg = 'could not read {0}: {1}'.format(nii_path, err)
+        msg = 'could not read {0}: {1}: {2}'.format(
+            nii_path, type(err).__name__, err)
         print('{0}: WARNING: {1}'.format(APPNAME, msg))
         append_errmsg(msg, err)
         return None

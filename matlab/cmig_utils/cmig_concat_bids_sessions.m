@@ -15,7 +15,12 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %     'fmri_corr'      ROI correlation matrices       (corrmat, varmat)
 %     'fmri_tseries'   ROI and ico time series        (datamat_tsdata,
 %                                                      datamat_motion, censvec)
-%   analysis_rootdir: root of the per-session cmig_analysis tree, or a cell
+%     'voxelwise_dti'   TractQuant reg-space DTI measures    (volmat)
+%     'voxelwise_smri'  TractQuant reg-space nu, t2, ja      (volmat)
+%     'voxelwise_rsi'   TractQuant reg-space RSI measures    (volmat)
+%     'voxelwise_tfmri' TractQuant reg-space tfMRI beta, sem (volmat)
+%   analysis_rootdir: root of the per-session cmig_analysis tree (cmig_reg for
+%     the voxelwise datatypes), or a cell
 %     array of such roots, whose sessions are combined; a session found under
 %     more than one root is an error
 %   output_rootdir: root directory for the concatenated output
@@ -69,6 +74,15 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %   'ntpoints_{task}': number of time points the output allows for each fmri
 %     task. A session with more is truncated
 %     {default = 375, 403, 362, 437}
+%   'atlasdir': directory with atlas_dspace_{atlas_id}.h5 or .mat, the
+%     voxelwise datatypes only, for the mask in vol_info
+%     {default = $CMIG_PIPELINE_ATLASDIR/{atlas_id}}
+%   'atlas_id': TractQuant atlas, the voxelwise datatypes only
+%     {default = 'ABCD3_cor10'}
+%   'select_rootdir': root of the cmig_analysis tree with the
+%     _desc-select_runs.tsv files, voxelwise_tfmri only; empty for the
+%     cmig_analysis beside analysis_rootdir
+%     {default = []}
 %   'vol_info_flag': [0|1] write vol_info.mat and return without
 %     concatenating anything
 %     {default = 0}
@@ -88,6 +102,8 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %   dmri_isdti     vertexwise/isdti    dmri_rsi       vertexwise/rsi
 %   fmri_corr and fmri_tseries: corrmat/rsfmri (rest) and corrmat/tfmri (the
 %     other tasks)
+%   voxelwise_dti  voxelwise/dti       voxelwise_smri voxelwise/smri
+%   voxelwise_rsi  voxelwise/rsi       voxelwise_tfmri voxelwise/tfmri
 % Output naming follows the release layout, except that the smoothing axis is
 %   named by fwhm rather than by smoothing steps:
 %   {folder}/{stem}_fwhm{F}_{hemi}.mat  and  {folder}/vol_info.mat
@@ -104,7 +120,9 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %     nskipped_existing, nnodata. It is named as cmig_mkjobs_bids_concat.py
 %     names the job, whose smoothlist value, in smoothing steps, is the
 %     {smooth} of sm{smooth}, where the output files have the fwhm{F} it
-%     gives. A no-data skip has errcode 0 and errmsg
+%     gives; the voxelwise datatypes given one measure (and voxelwise_tfmri
+%     one task) are concat_{datatype}[_{task}]_{meas}_status.tsv. A no-data
+%     skip has errcode 0 and errmsg
 %     "no {datatype} data in {roots}"
 %
 % NOTE: session i of vol_info is index i along each variable's session axis,
@@ -121,14 +139,23 @@ function [outdir,errcode,errmsg] = cmig_concat_bids_sessions(datatype,analysis_r
 %   and the other datatype is then to be rerun with forceflag too. A
 %   vol_info.mat is never removed while other .mat files in its folder use it
 %
+% NOTE: the voxelwise datatypes read measmat ([1 x nvox], TractQuant_reg) with
+%   h5read and write it as volmat, the release name, with {stem}_numnan.mat,
+%   the NaN voxel count of each session. Their vol_info adds corrmat,
+%   M_reg_af_all (nsess x 1 cell of 4x4), vol_mask_aseg, vol_mask_sub, M_atl,
+%   mask_checksum and, for voxelwise_tfmri, dof as concatData_parallel: dof.MID,
+%   dof.SST, dof.nBack (nsess x numel(dof.runnames)) and dof.runnames
+%   ({'all';'r01';...}: the combined runs, then the run slots). With forceflag,
+%   a voxelwise vol_info is kept only if every variable is unchanged
+%
 % NOTE: tfmri_stats per-run outputs are by run slot, {stem}_r01 the first
 %   selected run and so on to nruns_{task}: slot k is filled from the run with
 %   slot_num k in the session's _desc-select_runs.tsv, or, without one, from
 %   the k-th of the session's per-run files in run order
 %
 % Created:  08/28/2026 by Don Hagler
-% Prev Mod: 12/02/2026 by Don Hagler
-% Last Mod: 12/04/2026 by Don Hagler
+% Prev Mod: 12/04/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -166,6 +193,9 @@ parms = mmil_args2parms(varargin,{...
   'ntpoints_mid',403,[],...
   'ntpoints_nback',362,[],...
   'ntpoints_sst',437,[],...
+  'atlasdir',[],[],...
+  'atlas_id','ABCD3_cor10',[],...
+  'select_rootdir',[],[],...
   'vol_info_flag',false,[false true],...
   'forceflag',false,[false true],...
 });
@@ -174,6 +204,12 @@ if ischar(parms.analysis_rootdir)
   parms.analysis_rootdir = {parms.analysis_rootdir};
 end
 if ischar(parms.tasklist), parms.tasklist = {parms.tasklist}; end
+% atlas entity of the voxelwise per-session file names, as TractQuant_reg
+parms.atlas_label = lower(strtok(parms.atlas_id,'_'));
+if strcmp(parms.datatype,'voxelwise_tfmri') && isempty(parms.select_rootdir)
+  % the run selection is the func analysis's, beside the registration root
+  parms.select_rootdir = fullfile(fileparts(regexprep(parms.analysis_rootdir{1},'[\\/]+$','')),'cmig_analysis');
+end
 
 % one status file per invocation, in output_rootdir, since fmri_corr and
 %   fmri_tseries span two folders; a status left by an earlier invocation is
@@ -181,7 +217,16 @@ if ischar(parms.tasklist), parms.tasklist = {parms.tasklist}; end
 fname_status = sprintf('%s/%s_status.tsv',parms.output_rootdir,status_stem(parms));
 if exist(fname_status,'file'), delete(fname_status); end
 
-[outdir,errcode,errmsg,counts] = concat_datatype(parms);
+try
+  [outdir,errcode,errmsg,counts] = concat_datatype(parms);
+catch me
+  % a resource error (e.g. out of memory) is written to the status with
+  %   errcode 1, then rethrown so the job ends nonzero
+  if cmig_is_resource_error(me)
+    write_concat_status(fname_status,1,me.message,startdate,[]);
+  end
+  rethrow(me);
+end
 
 write_concat_status(fname_status,errcode,errmsg,startdate,counts);
 % a no-data skip carries its message in the status file but is not an error
@@ -253,7 +298,7 @@ function [errcode,errmsg,counts,nodata,scan] = concat_folder(parms,outdir)
   if parms.vol_info_flag, nodata = false; return; end
 
   % concatenate each target
-  if strcmp(parms.datatype,'tfmri_stats'), parms = get_run_slots(parms); end
+  if ismember(parms.datatype,{'tfmri_stats','voxelwise_tfmri'}), parms = get_run_slots(parms); end
   targets = get_targets(parms);
   ntargets = length(targets);
   fprintf('%s: %d targets\n',mfilename,ntargets);
@@ -308,10 +353,19 @@ function fstem = status_stem(parms)
   expandable = {'smri_measures','dmri_dti','dmri_isdti','dmri_rsi'};
   measlist = parms.measlist;
   if ischar(measlist), measlist = {measlist}; end
+  tasklist = parms.tasklist;
+  if ischar(tasklist), tasklist = {tasklist}; end
   if ismember(parms.datatype,expandable) && iscell(measlist) &&...
      numel(measlist)==1 && numel(parms.smoothlist)==1
     fstem = sprintf('concat_%s_%s_sm%g',parms.datatype,measlist{1},...
       parms.smoothlist);
+  elseif strncmp(parms.datatype,'voxelwise_',10) && iscell(measlist) && numel(measlist)==1
+    % one job per measure, and per task for voxelwise_tfmri
+    if strcmp(parms.datatype,'voxelwise_tfmri') && numel(tasklist)==1
+      fstem = sprintf('concat_%s_%s_%s',parms.datatype,tasklist{1},measlist{1});
+    else
+      fstem = sprintf('concat_%s_%s',parms.datatype,measlist{1});
+    end
   else
     fstem = sprintf('concat_%s',parms.datatype);
   end
@@ -412,11 +466,40 @@ function [parms,errcode,errmsg] = check_datatype(parms)
       parms.modality = 'func';
       parms.outsubdir = 'corrmat';
       parms.data_patterns = {'*_task-*_atlas-*_tseries.mat'};
+    case {'voxelwise_dti','voxelwise_rsi'}
+      parms.modality = 'dwi';
+      if strcmp(parms.datatype,'voxelwise_dti')
+        parms.outsubdir = 'voxelwise/dti';
+        parms.data_patterns = {'_atlas-*_dtiFA.mat'};
+        if isempty(parms.measlist), parms.measlist = {'FA','MD','LD','TD'}; end
+      else
+        parms.outsubdir = 'voxelwise/rsi';
+        parms.data_patterns = {'_atlas-*_rsiRNI.mat'};
+        if isempty(parms.measlist)
+          parms.measlist = {'RNI','RND','RNT','RT','RI','RD','RIF','RDF','HNI','HND','HNT','HT','HI','HD','HIF','HDF','FI','FNI'};
+        end
+      end
+    case 'voxelwise_smri'
+      parms.modality = 'anat';
+      parms.outsubdir = 'voxelwise/smri';
+      parms.data_patterns = {'_atlas-*_nu.mat'};
+      if isempty(parms.measlist), parms.measlist = {'nu','t2','ja'}; end
+    case 'voxelwise_tfmri'
+      parms.modality = 'func';
+      parms.outsubdir = 'voxelwise/tfmri';
+      parms.data_patterns = {'_task-*_atlas-*_desc-*_beta.mat'};
+      if isempty(parms.measlist), parms.measlist = {'beta','sem'}; end
+      % rest has no task maps
+      parms.tasklist = setdiff(parms.tasklist,{'rest'},'stable');
     otherwise
       errcode = 1;
       errmsg = sprintf('unrecognized datatype %s',parms.datatype);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       return;
+  end
+  parms.voxelwise_flag = strncmp(parms.datatype,'voxelwise_',10);
+  if parms.voxelwise_flag && isempty(parms.atlasdir)
+    parms.atlasdir = fullfile(cmig_getenv('CMIG_PIPELINE_ATLASDIR'),parms.atlas_id);
   end
   parms.folders = get_folders(parms);
 return;
@@ -666,6 +749,38 @@ function targets = get_targets(parms)
           end
         end
       end
+    case {'voxelwise_dti','voxelwise_rsi','voxelwise_smri'}
+      % release names: dti/fa, rsi/rni, smri/nu
+      switch parms.datatype
+        case 'voxelwise_dti', model = 'dti';
+        case 'voxelwise_rsi', model = 'rsi';
+        otherwise,            model = '';
+      end
+      for m = 1:length(parms.measlist)
+        targets = add_target(targets,...
+          sprintf('atlas-%s_%s%s',parms.atlas_label,model,parms.measlist{m}),...
+          lower(parms.measlist{m}),'volmat');
+      end
+    case 'voxelwise_tfmri'
+      % as tfmri_stats; release names {task}_{cond}_{stat}[_rNN]
+      for t = 1:length(parms.tasklist)
+        task = parms.tasklist{t};
+        conds = find_tfmri_conds(parms,task);
+        nslots = size(parms.run_slots.(task),2);
+        for c = 1:length(conds)
+          for r = 0:nslots
+            if r==0, run_in = ''; run_out = ''; else
+              run_in = '_run-%s'; run_out = sprintf('_r%02d',r);
+            end
+            for m = 1:length(parms.measlist)
+              targets = add_target(targets,...
+                sprintf('task-%s%s_atlas-%s_desc-%s_%s',task,run_in,parms.atlas_label,conds{c},parms.measlist{m}),...
+                sprintf('%s_%s_%s%s',task,conds{c},parms.measlist{m},run_out),...
+                'volmat',task,r);
+            end
+          end
+        end
+      end
     case 'fmri_corr'
       % release stems, per the map worked out against the release inventory:
       %   rest  {atlas_}corr{_trimN}
@@ -772,9 +887,14 @@ function conds = find_tfmri_conds(parms,task)
   %   (the per-run names have run- after task-, so the hemi- glob skips them)
   conds = {};
   for i = 1:length(parms.sessions)
-    flist = dir(sprintf('%s/%s_%s_task-%s_hemi-*_desc-*_%s.mat',...
+    if strcmp(parms.datatype,'voxelwise_tfmri')
+      pat = sprintf('task-%s_atlas-%s_desc-*_%s',task,parms.atlas_label,parms.measlist{1});
+    else
+      pat = sprintf('task-%s_hemi-*_desc-*_%s',task,parms.measlist{1});
+    end
+    flist = dir(sprintf('%s/%s_%s_%s.mat',...
       parms.sessions(i).indir,parms.sessions(i).participant_id,...
-      parms.sessions(i).session_id,task,parms.measlist{1}));
+      parms.sessions(i).session_id,pat));
     if isempty(flist), continue; end
     for j = 1:length(flist)
       c = regexp(flist(j).name,'_desc-([^_]+)_','tokens','once');
@@ -816,7 +936,12 @@ function runs = session_run_slots(parms,i,task)
   pid = parms.sessions(i).participant_id;
   sid = parms.sessions(i).session_id;
   indir = parms.sessions(i).indir;
-  fname = sprintf('%s/%s_%s_task-%s_desc-select_runs.tsv',indir,pid,sid,task);
+  seldir = indir;
+  if isfield(parms,'select_rootdir') && ~isempty(parms.select_rootdir)
+    % voxelwise_tfmri: the func analysis tree, not cmig_reg
+    seldir = sprintf('%s/%s/%s/func',parms.select_rootdir,pid,sid);
+  end
+  fname = sprintf('%s/%s_%s_task-%s_desc-select_runs.tsv',seldir,pid,sid,task);
   if exist(fname,'file')
     fid = fopen(fname,'rt');
     hdr = strsplit(fgetl(fid),'\t','CollapseDelimiters',false);
@@ -836,6 +961,8 @@ function runs = session_run_slots(parms,i,task)
     end
     fclose(fid);
     fprintf('%s: WARNING: no run or slot_num column in %s\n',mfilename,fname);
+  elseif ~isempty(parms.select_rootdir)
+    fprintf('%s: WARNING: no %s; run slots in run order\n',mfilename,fname);
   end
   flist = dir(sprintf('%s/%s_%s_task-%s_run-*_desc-*_%s.mat',...
     indir,pid,sid,task,parms.measlist{1}));
@@ -888,6 +1015,8 @@ function [errcode,errmsg,result,tcounts] = concat_target_data(target,parms,outdi
   [nruns,ntpoints] = task_dims(parms,target.task);
   if ~isempty(target.nruns), nruns = target.nruns; end
   S = struct(); varnames = {}; nvar = 0; nfound = 0;
+  % voxelwise: the NaN voxel count of each session, for QC
+  volmat_numnan = NaN(1,nsess,'single');
   rules = {}; dims = []; truncs = {}; rundims = []; timedims = []; present = [];
   npad = []; ntrunc = []; nwarn = [];
   % run-axis padding is warned by session, since all of a session's per-run
@@ -909,10 +1038,17 @@ function [errcode,errmsg,result,tcounts] = concat_target_data(target,parms,outdi
       continue;
     end
     try
-      tmp = load(fname);
-    catch
+      if parms.voxelwise_flag
+        % measmat alone, without load's overhead; written as volmat, the release name
+        tmp = struct('volmat',h5read(fname,'/measmat'));
+        volmat_numnan(i) = sum(isnan(tmp.volmat(:)));
+      else
+        tmp = load(fname);
+      end
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errcode = 1;
-      errmsg = sprintf('corrupted file %s',fname);
+      errmsg = sprintf('corrupted file %s: %s',fname,me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
       return;
     end
@@ -1034,6 +1170,11 @@ function [errcode,errmsg,result,tcounts] = concat_target_data(target,parms,outdi
   end
   save(fname_out,'-struct','S','-v7.3','-nocompression');
   fprintf('%s: wrote file %s\n',mfilename,fname_out);
+  if parms.voxelwise_flag
+    fname_numnan = sprintf('%s/%s_numnan.mat',outdir,target.outstem);
+    save(fname_numnan,'volmat_numnan','-v7.3','-nocompression');
+    fprintf('%s: wrote file %s\n',mfilename,fname_numnan);
+  end
   result = 'written';
   tcounts.nfound = nfound;
   tcounts.nmissing = nsess - nfound;
@@ -1227,6 +1368,10 @@ function [parms,errcode,errmsg] = write_vol_info(parms,outdir)
   %   which the BIDS pipeline no longer produces. Kept as the participant and
   %   session joined, for a single unique identifier per row
   visitidvec = strcat(participant_id,'_',session_id);
+  if parms.voxelwise_flag
+    [parms,errcode,errmsg] = write_vol_info_voxelwise(parms,fname_out,participant_id,session_id,visitidvec,dirlist);
+    return;
+  end
   % the cortex masks come from fsaverage and do not vary by session, so they
   %   are stored once, as in the release files
   vol_mask_lh = []; vol_mask_rh = [];
@@ -1255,7 +1400,8 @@ function [parms,errcode,errmsg] = write_vol_info(parms,outdir)
              isequal(old.dirlist,dirlist) &&...
              isequal(old.vol_mask_lh,vol_mask_lh) &&...
              isequal(old.vol_mask_rh,vol_mask_rh);
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       same = false;
     end
     if same
@@ -1305,4 +1451,116 @@ function remove_vol_info(outdir)
   end
   [~] = rmdir(outdir);
   [~] = rmdir(fileparts(outdir));
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [parms,errcode,errmsg] = write_vol_info_voxelwise(parms,fname_out,participant_id,session_id,visitidvec,dirlist)
+  % vol_info of the voxelwise datatypes: the atlas mask the volmat columns are
+  %   in, and per session the registration QC (corrvec), the affine to the
+  %   atlas and, for voxelwise_tfmri, the dof
+  errcode = 0; errmsg = [];
+  nsess = length(parms.sessions);
+  fname_h5 = sprintf('%s/atlas_dspace_%s.h5',parms.atlasdir,parms.atlas_id);
+  fname_mat = sprintf('%s/atlas_dspace_%s.mat',parms.atlasdir,parms.atlas_id);
+  if exist(fname_h5,'file')
+    atlas_dspace = load_h5(fname_h5,'atlas_dspace');
+  elseif exist(fname_mat,'file')
+    tmp = load(fname_mat,'atlas_dspace');
+    atlas_dspace = tmp.atlas_dspace;
+  else
+    errcode = 1;
+    errmsg = sprintf('atlas_dspace_%s not found in %s',parms.atlas_id,parms.atlasdir);
+    fprintf('%s: ERROR: %s\n',mfilename,errmsg);
+    return;
+  end
+  vol_mask_aseg = atlas_dspace.vol_mask_aseg;
+  vol_mask_sub = subsample_volume(vol_mask_aseg);
+  M_atl = atlas_dspace.M_atl;
+  mask_checksum = reg_mask_checksum(find(vol_mask_sub >= 0.5));
+  clear atlas_dspace
+  % per session, from {root}/{pid}/{sid}/warp (TractQuant_reg)
+  corrvecs = cell(nsess,1);
+  M_reg_af_all = cell(nsess,1); % as concatData_parallel: [] for a session without warp files
+  nmismatch = 0;
+  for i = 1:nsess
+    wdir = sprintf('%s/warp',fileparts(dirlist{i}));
+    stem = sprintf('%s/%s_%s_atlas-%s_',wdir,participant_id{i},session_id{i},parms.atlas_label);
+    if exist([stem 'corrvec.mat'],'file')
+      corrvecs{i} = h5read([stem 'corrvec.mat'],'/measmat');
+    end
+    if exist([stem 'Mregaf.mat'],'file')
+      M_reg_af_all{i} = h5read([stem 'Mregaf.mat'],'/measmat');
+    end
+    if exist([stem 'maskchecksum.mat'],'file')
+      tmp = load([stem 'maskchecksum.mat']);
+      if ~strcmp(tmp.measmat,mask_checksum)
+        fprintf('%s: WARNING: %s %s registered with a different mask (%s, atlas %s)\n',...
+          mfilename,participant_id{i},session_id{i},tmp.measmat,mask_checksum);
+        nmismatch = nmismatch + 1;
+      end
+    end
+  end
+  if nmismatch
+    errcode = 1;
+    errmsg = sprintf('%d sessions registered with a mask other than the atlas mask',nmismatch);
+    fprintf('%s: ERROR: %s\n',mfilename,errmsg);
+    return;
+  end
+  nchan = max([0; cellfun(@numel,corrvecs)]);
+  corrmat = NaN(nsess,nchan);
+  for i = 1:nsess
+    corrmat(i,1:numel(corrvecs{i})) = corrvecs{i};
+  end
+  V = struct('participant_id',{participant_id},'session_id',{session_id},...
+    'visitidvec',{visitidvec},'dirlist',{dirlist},'corrmat',corrmat,...
+    'M_reg_af_all',{M_reg_af_all},'vol_mask_aseg',vol_mask_aseg,...
+    'vol_mask_sub',vol_mask_sub,'M_atl',M_atl,'mask_checksum',mask_checksum);
+  if strcmp(parms.datatype,'voxelwise_tfmri')
+    % dof per task: column 1 the combined runs, then the run slots. Every task,
+    %   not just this job's tasklist, since each job may rewrite vol_info; on a
+    %   copy of parms, so the job still concatenates only its own tasks
+    parms_dof = parms;
+    parms_dof.tasklist = setdiff(union({'mid','nback','sst'},parms.tasklist,'stable'),{'rest'},'stable');
+    parms_dof = get_run_slots(parms_dof);
+    % field names and runnames as concatData_parallel (the 7.x releases)
+    tasknames_dof = struct('mid','MID','sst','SST','nback','nBack');
+    nslots = max(cellfun(@(t) size(parms_dof.run_slots.(t),2),parms_dof.tasklist));
+    dof = struct();
+    dof.runnames = [{'all'}; arrayfun(@(k) sprintf('r%02d',k),(1:nslots)','UniformOutput',false)];
+    for t = 1:length(parms_dof.tasklist)
+      task = parms_dof.tasklist{t};
+      if isfield(tasknames_dof,task), fld = tasknames_dof.(task); else, fld = task; end
+      slots = parms_dof.run_slots.(task);
+      dof.(fld) = NaN(nsess,1+nslots);
+      for i = 1:nsess
+        stem = sprintf('%s/%s_%s_task-%s',dirlist{i},participant_id{i},session_id{i},task);
+        fname = sprintf('%s_atlas-%s_dof.mat',stem,parms.atlas_label);
+        if exist(fname,'file'), dof.(fld)(i,1) = h5read(fname,'/measmat'); end
+        for k = 1:size(slots,2)
+          if isempty(slots{i,k}), continue; end
+          fname = sprintf('%s_run-%s_atlas-%s_dof.mat',stem,slots{i,k},parms.atlas_label);
+          if exist(fname,'file'), dof.(fld)(i,1+k) = h5read(fname,'/measmat'); end
+        end
+      end
+    end
+    V.dof = dof;
+  end
+  % with forceflag, a vol_info with every variable unchanged is kept rather
+  %   than rewritten, so the jobs sharing it do not write it at once
+  if exist(fname_out,'file')
+    try
+      old = load(fname_out);
+      same = isequaln(orderfields(old),orderfields(V));
+    catch
+      same = false;
+    end
+    if same
+      fprintf('%s: kept %s, which is unchanged\n',mfilename,fname_out);
+      return;
+    end
+  end
+  save(fname_out,'-struct','V','-v7.3','-nocompression');
+  fprintf('%s: wrote file %s\n',mfilename,fname_out);
+  parms.vol_info_written = true;
 return;

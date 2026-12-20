@@ -36,25 +36,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_anat(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 06/10/2026 by Don Hagler
-% Prev Mod: 06/11/2026 by Don Hagler
-% Prev Mod: 06/17/2026 by Don Hagler
-% Prev Mod: 06/18/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 06/24/2026 by Don Hagler
-% Prev Mod: 07/09/2026 by Don Hagler
-% Prev Mod: 07/10/2026 by Don Hagler
-% Prev Mod: 07/13/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 08/11/2026 by Don Hagler
-% Prev Mod: 08/13/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 09/29/2026 by Don Hagler
-% Prev Mod: 10/05/2026 by Don Hagler
-% Prev Mod: 10/22/2026 by Don Hagler
-% Prev Mod: 11/11/2026 by Don Hagler
-% Prev Mod: 11/15/2026 by Don Hagler
-% Last Mod: 11/20/2026 by Don Hagler
+% Prev Mod: 11/20/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -333,6 +316,7 @@ function [auto_qcinfo,errcode,errmsg] = read_proc_json(auto_qcinfo,fname,fname_i
   try
     json = jsondecode(fileread(fname_info));
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errmsg = sprintf('failed to read JSON %s: %s',fname_info,me.message);
     fprintf('%s: ERROR: %s\n',mfilename,errmsg);
     errcode = 1;
@@ -456,6 +440,7 @@ function [auto_qcinfo,errcode,errmsg] = check_regT1_t2w(auto_qcinfo,fname_t2w,pa
         if parms.verbose, toc; end
         save(fname_out,'regT1_corr','regT1_norm','regT1_warp','regT1_cost0','results');
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         tmp_errmsg = sprintf('mmil_check_regT1 failed for T2w: %s',me.message);
         fprintf('%s: ERROR: %s\n',mfilename,tmp_errmsg);
         errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);

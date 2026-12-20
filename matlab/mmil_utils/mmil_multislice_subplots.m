@@ -44,8 +44,8 @@ function mmil_multislice_subplots(fname,varargin)
 %    {default: 0}
 %    
 % Created:  04/11/13 by Don Hagler
-% Prev Mod: 06/21/16 by Don Hagler
-% Last Mod: 02/13/20 by Don Hagler
+% Prev Mod: 02/13/20 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %% todo: option for cropping
@@ -127,6 +127,12 @@ if isempty(parms.clim) && parms.plim_flag
   end;
 end;
 
+% a plane with a single slice is drawn once
+dim = size(vol); dim(end+1:3) = 1;
+if dim(find(strcmp(parms.planestring,{'COR','SAG','HOR'})))==1
+  parms.slice_fracts = 0.5;
+end;
+
 % determine number of rows and columns
 nslices = length(parms.slice_fracts);
 nrows = ceil(sqrt(nslices));
@@ -157,6 +163,7 @@ return;
 
 function img = extract_slice(vol,plane,slice_fract)
   dim = size(vol);
+  dim(end+1:3) = 1; % size drops trailing singleton dims (single-slice volume)
   s = choose_slice(dim,plane,slice_fract);
   switch plane
     case 'COR'

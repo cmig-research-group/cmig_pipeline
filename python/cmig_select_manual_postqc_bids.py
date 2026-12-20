@@ -19,12 +19,13 @@ per session and modality (t2, fmri, dmri, fsurf), as a union of layers:
   4 predict     multivariate prediction of a manual post QC failure per
                 modality (cmig_autoqc_select.py): predictors from the
                 compiled tables in --tabulated_dir (--predictor_file,
-                cmig_autoqc_predictors.py) with the Mahalanobis distances
-                (cmig_autoqc_mahal.py, references fit on the sessions that
-                are not previous failures), trained on the release 7.0 overall
-                QC (--prev_dir) of the sessions with the modality's post QC
+                cmig_autoqc_predictors.py), among them the Mahalanobis
+                distances of the same compile (mr_y_qc__outlier.tsv,
+                cmig_autoqc_mahal.py), trained on the release 7.0 overall QC
+                (--prev_dir) of the sessions with the modality's post QC
                 done; those scored above --predict_pthr (uncalibrated) are
-                selected (predicted, by p)
+                selected (predicted, by p); with --filter new, sessions
+                already fully reviewed are not selectable
 
 Each layer is a function returning rows (participant_id, session_id,
 modality, reason, detail); a session and modality picked by several layers
@@ -67,16 +68,14 @@ Writes to --outdir:
                                                  selected, with their scores
   manual_postqc_selected_<date>_predict/     the predict layer's
       <mod>_model.json (screened metrics, means/SDs, SVD coefs, betas, score
-      parms, Mahalanobis references, training ids), <mod>_labels.tsv,
-      <mod>_metrics.tsv, <mod>_scores.tsv (every scored session), mahal/
-      (the distances and references)
+      parms, training ids), <mod>_labels.tsv, <mod>_metrics.tsv,
+      <mod>_scores.tsv (every scored session),
+      mr_y_qc__outlier.tsv (a copy of the distances, if the predictor
+      file lists them)
 
 Created:  11/06/2026 by Don Hagler
-Prev mod: 11/06/2026 by Don Hagler
-Prev mod: 11/10/2026 by Don Hagler
-Prev mod: 11/11/2026 by Don Hagler
-Prev mod: 11/18/2026 by Don Hagler
-Last mod: 11/22/2026 by Don Hagler
+Prev mod: 12/16/2026 by Don Hagler
+Last mod: 12/17/2026 by Don Hagler
 """
 
 import argparse
@@ -89,6 +88,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 from collections import Counter, OrderedDict
 
@@ -141,6 +141,8 @@ RAWQC_DETAIL_COLUMNS = (['participant_id', 'session_id', 'modality', 'scan',
 # the compiled table of each session's scanner (--tabulated_dir): manufacturer
 #   and model
 ADM_INFO = 'mr_y_adm__info'
+# the compiled table of the Mahalanobis distances (cmig_autoqc_mahal.py)
+MAHAL = 'mr_y_qc__outlier'
 # the predict layer's predictor list, in $CMIG_PIPELINE_DIR/parms
 PREDICTOR_FILE = 'autoqc_predictors.tsv'
 
@@ -614,18 +616,60 @@ def layer_random(args, ctx):
     return rows
 
 
-def predict_modality(args, ctx, mod, mahal_file, refs, excl, outdir):
-    """(rows, scores) of the predict layer for one modality; writes
+def predict_inputs(args):
+    """(file, errmsg): the table of Mahalanobis distances in --tabulated_dir,
+    None if the predictor file lists none of its columns. errmsg: a table or
+    a column that the predictor file lists is missing. A distance column
+    without values is a warning."""
+    import cmig_autoqc_predictors as pred
+    hint = ('; the distances are written at the end of each tabulated '
+            'compile (cmig_autoqc_mahal.py), see its log; --predict_flag 0 '
+            'runs the other layers without them')
+    try:
+        prows = pred.read_predictor_file(args.predictor_file)
+    except (IOError, ValueError) as e:
+        return None, str(e)
+    listed = OrderedDict()
+    for r in prows:
+        listed.setdefault(r['table'], []).append(r['column'])
+    absent = []
+    for table, cols in listed.items():
+        fname = os.path.join(args.tabulated_dir, table + '.tsv')
+        if not os.path.isfile(fname):
+            return None, 'missing {0}{1}'.format(
+                fname, hint if table == MAHAL else '')
+        with open(fname, newline='') as f:
+            header = next(csv.reader(f, delimiter='\t'), [])
+        absent += ['{0} ({1})'.format(c, table) for c in cols
+                   if c not in header]
+    if absent:
+        return None, '{0}: columns not in their tables: {1}'.format(
+            args.predictor_file, ', '.join(absent))
+    if MAHAL not in listed:
+        return None, ''
+    fname = os.path.join(args.tabulated_dir, MAHAL + '.tsv')
+    empty = list(OrderedDict.fromkeys(listed[MAHAL]))
+    with open(fname, newline='') as f:
+        for r in csv.DictReader(f, delimiter='\t'):
+            empty = [c for c in empty if not clean(r[c])]
+            if not empty:
+                break
+    if empty:
+        print('{0}: WARNING: no values in {1} of {2}'.format(
+            APPNAME, ', '.join(empty), fname))
+    return fname, ''
+
+
+def predict_modality(args, ctx, mod, outdir):
+    """The rows of the predict layer for one modality; writes
     <mod>_model.json, <mod>_labels.tsv, <mod>_metrics.tsv, <mod>_scores.tsv
     to outdir."""
     import math
     import numpy as np
     import cmig_autoqc_predictors as pred
     import cmig_autoqc_select as asel
-    ids = pred.postqc_ids(args.tabulated_dir, mod, args.predictor_file)
     ids, X, names, info = pred.load_predictors(
-        args.tabulated_dir, mod, args.predictor_file, ids=ids,
-        mahal_file=mahal_file, strict=False)
+        args.tabulated_dir, mod, args.predictor_file)
     labels = pred.load_labels(args.prev_dir, mod)
     y = np.array([labels.get(k, float('nan')) for k in ids], dtype=float)
     idx_train = np.nonzero(~np.isnan(y))[0]
@@ -634,13 +678,14 @@ def predict_modality(args, ctx, mod, mahal_file, refs, excl, outdir):
     screened_out = [n for j, n in enumerate(names) if j not in keep]
     X = X[:, keep]
     names = [names[j] for j in keep]
-    # 8.0 reviews, not the release 7.0 labels, decide what is selectable
+    # 8.0 reviews, not the release 7.0 labels, decide what is selectable:
+    #   with --filter new, not the fully reviewed sessions
     allowed = [i for i, (pid, sid) in enumerate(ids)
-               if args.max_nrev <= 0 or count_reviews(
+               if args.filter != 'new' or args.max_nrev <= 0 or count_reviews(
                    args.review_rootdir, pid, sid, mod) < args.max_nrev]
     manuf = [ctx['adm_info'].get(k, {}).get('manufacturer', 'unknown')
              for k in ids]
-    lname = pred.LABEL_SPEC[mod]['column']
+    lname = pred.label_column(mod)
     parms = {'pthr': args.predict_pthr, 'filter': 'any',
              'scanner_flag': args.predict_scanner_flag,
              'min_n': args.predict_min_n, 'min_nfail': args.predict_min_nfail}
@@ -657,11 +702,6 @@ def predict_modality(args, ctx, mod, mahal_file, refs, excl, outdir):
     model['predictors_screened_out'] = screened_out
     model['max_frac_nan'] = args.predict_max_frac_nan
     model['n_missing_task'] = info['n_missing_task']
-    model['mahal_reference'] = dict(
-        (fam, ref) for fam, ref in refs.items()
-        if any(n.startswith(fam + '_') for n in names))
-    model['mahal_ref_excluded'] = sorted('{0}_{1}'.format(p, s)
-                                         for p, s, m in excl if m == mod)
     asel.model_to_json(model, os.path.join(outdir, mod + '_model.json'))
     asel.write_rows(res['labels_rows'], asel.LABEL_COLS,
                     os.path.join(outdir, mod + '_labels.tsv'))
@@ -682,20 +722,16 @@ def predict_modality(args, ctx, mod, mahal_file, refs, excl, outdir):
                              'label', 'yp', 'p', 'allowed', 'train'],
                     os.path.join(outdir, mod + '_scores.tsv'))
     rows = []
-    if ps is None:
-        status = model['labels'][0]['status']
-        ctx.setdefault('predict_counts', OrderedDict())[mod] = (
-            len(ids), idx_train.size, len(names), status, 0)
-        return rows
-    sel = asel.select(res['pscore'], y[:, None], model, idx_allowed=allowed,
-                      yp=res['yp'])
-    for r in sel['rows']:
-        pid, sid = ids[r['row']]
-        rows.append({'participant_id': pid, 'session_id': sid,
-                     'modality': mod, 'reason': 'predicted',
-                     'detail': 'predicted {0} p={1:.3g}'.format(
-                         lname[len(PREFIX):], r['p']),
-                     'p_score': r['p']})
+    if ps is not None:
+        sel = asel.select(res['pscore'], y[:, None], model,
+                          idx_allowed=allowed, yp=res['yp'])
+        for r in sel['rows']:
+            pid, sid = ids[r['row']]
+            rows.append({'participant_id': pid, 'session_id': sid,
+                         'modality': mod, 'reason': 'predicted',
+                         'detail': 'predicted {0} p={1:.3g}'.format(
+                             lname[len(PREFIX):], r['p']),
+                         'p_score': r['p']})
     ctx.setdefault('predict_counts', OrderedDict())[mod] = (
         len(ids), idx_train.size, len(names), model['labels'][0]['status'],
         len(rows))
@@ -704,38 +740,18 @@ def predict_modality(args, ctx, mod, mahal_file, refs, excl, outdir):
 
 def layer_predict(args, ctx):
     """Rows of the sessions predicted to fail manual post QC, per modality:
-    Mahalanobis distances with references fit on the sessions that are not
-    previous failures (as layer_prev_fail defines them), the predictors of
-    --predictor_file, a model trained on the release 7.0 overall QC of the
-    sessions with the modality's post QC done, and those scored above
-    --predict_pthr selected; the model, its records and the distances are
-    saved in <outdir>/manual_postqc_selected_<date>_predict/."""
-    import cmig_autoqc_mahal as mahal
+    the predictors of --predictor_file (predict_inputs) in --tabulated_dir, a
+    model trained on the release 7.0 overall QC of the sessions with the
+    modality's post QC done, and those scored above --predict_pthr selected;
+    the model, its records and a copy of the distances (if listed) are saved
+    in <outdir>/manual_postqc_selected_<date>_predict/."""
     outdir = ctx['predict_dir']
-    excl = sorted(set((r['participant_id'], r['session_id'], r['modality'])
-                      for r in layer_prev_fail(args, {})
-                      if r['reason'] == 'prev_fail'))
-    mdir = os.path.join(outdir, 'mahal')
-    with contextlib.redirect_stdout(io.StringIO()):
-        infos = mahal.run_families_80(
-            args.tabulated_dir, mdir, ref_exclude=excl,
-            ref_source='previous failures (layer_prev_fail)',
-            scanner_flag=1, n_draws=args.predict_n_draws, verbose=False)
-    errs = ['{0}: {1}'.format(k, v['error']) for k, v in infos.items()
-            if v.get('error')]
-    if errs and args.verbose:
-        print('{0}: WARNING: Mahalanobis families failed: {1}'.format(
-            APPNAME, '; '.join(errs)))
-    refs = {}
-    for fam in infos:
-        fname = mahal.reference_fname(mdir, fam)
-        if os.path.isfile(fname):
-            refs[fam] = mahal.load_reference(fname)
+    if ctx['mahal_file']:
+        shutil.copyfile(ctx['mahal_file'], os.path.join(
+            outdir, os.path.basename(ctx['mahal_file'])))
     rows = []
     for mod in MODALITIES:
-        rows += predict_modality(args, ctx, mod,
-                                 os.path.join(mdir, 'mahal_mdist.tsv'), refs,
-                                 excl, outdir)
+        rows += predict_modality(args, ctx, mod, outdir)
     return rows
 
 
@@ -942,6 +958,11 @@ def run(args):
         return 1, 'outputs exist in {0}; --forceflag 1 to overwrite'.format(
             args.outdir)
 
+    if args.predict_flag:
+        mahal_file, errmsg = predict_inputs(args)
+        if errmsg:
+            return 1, errmsg
+
     ids = read_id_events(args.id_events_file)
     visits = set(ids.values())
     adm_info = {}
@@ -962,14 +983,22 @@ def run(args):
 
     ctx = {'visits': visits, 'adm_info': adm_info, 'processed': processed,
            'rows': []}
+    made_predict = False
     if args.predict_flag:
-        ctx['predict_dir'] = os.path.join(
-            args.outdir, 'manual_postqc_selected_{0}_predict'.format(args.date))
-        os.makedirs(ctx['predict_dir'], exist_ok=True)
+        ctx['mahal_file'] = mahal_file
+        ctx['predict_dir'] = out['predict']
+        made_predict = not os.path.isdir(out['predict'])
+        os.makedirs(out['predict'], exist_ok=True)
     for opt, layer in LAYERS:
         if not getattr(args, opt):
             continue
-        rows = layer(args, ctx)
+        try:
+            rows = layer(args, ctx)
+        except IOError as e:
+            # a directory this run made is not left to block the rerun
+            if made_predict:
+                shutil.rmtree(out['predict'], ignore_errors=True)
+            return 1, '{0}: {1}'.format(layer.__name__, e)
         if args.verbose:
             print('{0}: {1}: {2} rows'.format(APPNAME, layer.__name__, len(rows)))
         # visits not in the id events file are dropped before later layers
@@ -1056,7 +1085,8 @@ def parse_args(argv=None):
                    help='directory of the compiled tabulated tables '
                         '(cmig_compile_bids_tabdat.py): manufacturer and '
                         'model from {0}.tsv (default: none, manufacturer '
-                        'unknown)'.format(ADM_INFO))
+                        'unknown); the predict layer needs it, with the '
+                        'tables of --predictor_file'.format(ADM_INFO))
     for opt, _ in LAYERS:
         default = 1
         p.add_argument('--' + opt, type=int, default=default, choices=[0, 1],
@@ -1091,9 +1121,6 @@ def parse_args(argv=None):
     p.add_argument('--predict_min_nfail', type=int, default=5,
                    help='predict layer: least failures among them '
                         '(default: %(default)s)')
-    p.add_argument('--predict_n_draws', type=int, default=10,
-                   help='predict layer: random column draws of the '
-                        'Mahalanobis references (default: %(default)s)')
     p.add_argument('--random_fraction', type=float, default=0.25,
                    help='random sample size per modality, as a fraction of '
                         'the previous-failure rows (default: %(default)s)')

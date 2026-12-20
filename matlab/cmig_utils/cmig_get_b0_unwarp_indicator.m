@@ -30,8 +30,8 @@ function b0_unwarp_indicator = cmig_get_b0_unwarp_indicator(fnames_data,fnames_i
 %     if indeterminate (no B0UnwarpApplied and no fmap directory)
 %
 % Created:  07/10/2026 by Don Hagler
-% Prev Mod: 10/01/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 b0_unwarp_indicator = NaN;
@@ -51,7 +51,8 @@ for f=1:length(fnames_data)
     if ~isnan(val)
       vals(end+1) = double(val);
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 end
 if ~isempty(vals)

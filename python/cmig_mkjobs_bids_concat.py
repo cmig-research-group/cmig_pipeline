@@ -49,6 +49,20 @@ DATATYPE_CONFIG = {
     'tfmri_stats': {'measlist_arg': None, 'expandable': False},
     'fmri_corr': {'measlist_arg': None, 'expandable': False},
     'fmri_tseries': {'measlist_arg': None, 'expandable': False},
+    # TractQuant reg-space outputs (cmig_reg as analysis_rootdir): one job per
+    #   variable, per task x stat for tfmri; not in the default datatype list
+    'voxelwise_dti': {'measlist_arg': None, 'expandable': True, 'voxelwise': True},
+    'voxelwise_smri': {'measlist_arg': None, 'expandable': True, 'voxelwise': True},
+    'voxelwise_rsi': {'measlist_arg': None, 'expandable': True, 'voxelwise': True},
+    'voxelwise_tfmri': {'measlist_arg': None, 'expandable': True, 'voxelwise': True},
+}
+
+VOXELWISE_MEASLIST = {
+    'voxelwise_dti': ['FA', 'MD', 'LD', 'TD'],
+    'voxelwise_smri': ['nu', 't2', 'ja'],
+    'voxelwise_rsi': ['RNI', 'RND', 'RNT', 'RT', 'RI', 'RD', 'RIF', 'RDF', 'HNI', 'HND',
+                      'HNT', 'HT', 'HI', 'HD', 'HIF', 'HDF', 'FI', 'FNI'],
+    'voxelwise_tfmri': ['beta', 'sem'],
 }
 
 # the 7.0 released set; the concatenation function imposes no scope of its own
@@ -65,12 +79,25 @@ DEFAULT_TASKLIST = ['mid', 'nback', 'sst', 'rest']
 DEFAULT_ATLASLIST = ['gpaseg']
 
 
+def _voxelwise_opts(datatype, atlasdir, select_rootdir):
+    """The options of a voxelwise datatype given here (atlasdir; select_rootdir
+    for voxelwise_tfmri), else none (the module's defaults)."""
+    opts = {}
+    if DATATYPE_CONFIG.get(datatype, {}).get('voxelwise'):
+        if atlasdir:
+            opts['atlasdir'] = atlasdir
+        if select_rootdir and datatype == 'voxelwise_tfmri':
+            opts['select_rootdir'] = select_rootdir
+    return opts
+
+
 def _write_vol_info(datatype, analysis_rootdir, output_rootdir, seslist,
                     id_events_file, ico_order, forceflag, compiled_flag, appver,
-                    appdir, pubsdir, mrtdir):
+                    appdir, pubsdir, mrtdir, extra=None):
     """Run cmig_concat_bids_sessions with vol_info_flag 1, before any job is
     written; return False if the datatype has no data (its invocation status
-    has errcode 0 and errmsg "no <datatype> data in ...")."""
+    has errcode 0 and errmsg "no <datatype> data in ..."). extra: further
+    module options (the voxelwise atlasdir, select_rootdir)."""
     import cmig_run_bids_module
     print('writing vol_info for {}...'.format(datatype))
     errcode, errmsg = cmig_run_bids_module.run_module(
@@ -84,7 +111,8 @@ def _write_vol_info(datatype, analysis_rootdir, output_rootdir, seslist,
         vol_info_flag=1,
         forceflag=int(bool(forceflag)),
         compiled_flag=compiled_flag,
-        appver=appver, appdir=appdir, pubsdir=pubsdir, mrtdir=mrtdir)
+        appver=appver, appdir=appdir, pubsdir=pubsdir, mrtdir=mrtdir,
+        **(extra or {}))
     if errcode:
         sys.exit('Error: failed to write vol_info for {}: {}'.format(
             datatype, errmsg))
@@ -94,9 +122,18 @@ def _write_vol_info(datatype, analysis_rootdir, output_rootdir, seslist,
     return not errmsg
 
 
-def _build_job_list(datatype, measlist, smoothlist, expand_flag):
+def _build_job_list(datatype, measlist, smoothlist, expand_flag, tasklist=None):
     """Return a list of (job_name, per-job parms) tuples."""
     cfg = DATATYPE_CONFIG[datatype]
+    if cfg.get('voxelwise'):
+        # always one job per output variable: per measure, per task x stat for tfmri
+        if datatype == 'voxelwise_tfmri':
+            return [('concat_{}_{}_{}'.format(datatype, task, stat),
+                     {'tasklist': [task], 'measlist': [stat]})
+                    for task in (tasklist or DEFAULT_TASKLIST) if task != 'rest'
+                    for stat in VOXELWISE_MEASLIST[datatype]]
+        return [('concat_{}_{}'.format(datatype, meas), {'measlist': [meas]})
+                for meas in VOXELWISE_MEASLIST[datatype]]
     if not (expand_flag and cfg['expandable']):
         parms = {}
         if cfg['measlist_arg'] and measlist:
@@ -137,6 +174,8 @@ def cmig_mkjobs_bids_concat(
     appdir=DEFAULT_APPDIR,
     pubsdir=DEFAULT_PUBSDIR,
     mrtdir=DEFAULT_MRTDIR,
+    atlasdir=None,
+    select_rootdir=None,
 ):
     """Create a batch job directory of concatenation scripts.
 
@@ -154,6 +193,11 @@ def cmig_mkjobs_bids_concat(
         session_id) are kept; default all
     expand_flag : bool
         if True, one job per measure x smoothing for the expandable datatypes
+    atlasdir : str, optional
+        voxelwise datatypes: the TractQuant atlas folder (default: the module's)
+    select_rootdir : str, optional
+        voxelwise_tfmri: the func analysis root with the run selection files
+        (default: the module's, cmig_analysis beside analysis_rootdir)
 
     Returns
     -------
@@ -166,7 +210,7 @@ def cmig_mkjobs_bids_concat(
         if len(analysis_rootdir) == 1:
             analysis_rootdir = analysis_rootdir[0]
     if datatypelist is None:
-        datatypelist = sorted(DATATYPE_CONFIG)
+        datatypelist = sorted(d for d, c in DATATYPE_CONFIG.items() if not c.get('voxelwise'))
     for datatype in datatypelist:
         if datatype not in DATATYPE_CONFIG:
             raise ValueError('unknown datatype: {}'.format(datatype))
@@ -211,13 +255,15 @@ def cmig_mkjobs_bids_concat(
         #   corrmat/rsfmri and corrmat/tfmri), so the session list is fixed
         #   once here, in each folder's vol_info, which the jobs, and the
         #   datatype sharing the folder, then read back
+        vopts = _voxelwise_opts(datatype, atlasdir, select_rootdir)
         if not _write_vol_info(datatype, analysis_rootdir, output_rootdir,
                                seslist, id_events_file, ico_order, forceflag,
-                               compiled_flag, appver, appdir, pubsdir, mrtdir):
+                               compiled_flag, appver, appdir, pubsdir, mrtdir,
+                               vopts):
             print('WARNING: no {} data, no jobs written'.format(datatype))
             continue
         measlist = measlist_by_datatype.get(datatype)
-        jobs = _build_job_list(datatype, measlist, smoothlist, expand_flag)
+        jobs = _build_job_list(datatype, measlist, smoothlist, expand_flag, tasklist)
         for job_name, job_parms in jobs:
             parms = {
                 'seslist': seslist if seslist else [],
@@ -231,6 +277,7 @@ def cmig_mkjobs_bids_concat(
                 'forceflag': int(bool(forceflag)),
             }
             parms.update(job_parms)
+            parms.update(vopts)
             # an empty value is written as a bare space, which the shell drops,
             #   leaving the tag paired with the next tag's name; the matlab
             #   defaults for these are empty anyway, so drop them here
@@ -300,6 +347,11 @@ def parse_args():
     parser.add_argument('--appdir', default=DEFAULT_APPDIR)
     parser.add_argument('--pubsdir', default=DEFAULT_PUBSDIR)
     parser.add_argument('--mrtdir', default=DEFAULT_MRTDIR)
+    parser.add_argument('--atlasdir', default=None,
+                        help='voxelwise datatypes: the TractQuant atlas folder')
+    parser.add_argument('--select_rootdir', default=None,
+                        help='voxelwise_tfmri: the func analysis root with the run '
+                             'selection files (default: cmig_analysis beside the root)')
     return parser.parse_args()
 
 

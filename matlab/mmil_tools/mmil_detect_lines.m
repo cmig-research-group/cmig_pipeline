@@ -45,9 +45,8 @@ function [line_scores,line_counts,line_scores_fft,line_nslices_fft,line_extents_
 %     (computed only when nargout>2; [] otherwise)
 %
 % Created:  08/29/21 by Payam Saisan
-% Prev Mod: 02/01/22 by Don Hagler
-% Prev Mod: 07/12/2026 by Don Hagler
-% Last Mod: 07/13/2026 by Don Hagler
+% Prev Mod: 07/13/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -93,6 +92,7 @@ if do_fft
     bm = fs_load_mgh(fname_mask);
     brainmask = bm(:,:,:,1) > 0.5;
   catch ME
+    if cmig_is_resource_error(ME), rethrow(ME); end
     fprintf('%s: WARNING: SynthStrip brain mask failed (%s); using intensity mask\n',...
       mfilename,ME.message);
   end

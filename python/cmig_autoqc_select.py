@@ -988,7 +988,6 @@ def train(X, xnames, Y, labels, ids=None, parms=None, idx_train=None,
         'xnames': xnames,
         'n_rows': int(nrows),
         'training_ids': [str(ids[i]) for i in idx_train] if ids is not None else None,
-        'mahal_reference': None,
         'labels': [],
     }
     screen_rows = []

@@ -31,10 +31,11 @@ A round:
       held); a job of this run found in a queue but not in jobs.tsv is
       adopted; the memory, CPU and disk I/O of the jobs that ended done,
       failed or lost are read from the scheduler accounting (one query per cluster);
-      each settled job's .out and .err are copied into every output root of
-      the script, as logs/<pid>/<sid>/<pid>_<sid>_desc-<step><YYMMDDHHMM>.out
-      and .err (step: the script name without cmig_ and _bids; the time: the
-      .out's mtime), every run's kept (not with --dry_run 1); a failed or
+      each settled job's .out and .err are copied once into the device's
+      rootdir, outside the output roots, as
+      logs/<pid>/<sid>/<pid>_<sid>_desc-<step><YYMMDDHHMM>.out and .err
+      (step: the script name without cmig_ and _bids; the time: the .out's
+      mtime), every run's kept (not with --dry_run 1); a failed or
       lost job that ran out of memory (slurm state OUT_OF_MEMORY, SGE
       exit_status 137, "Out of memory" in its .out or .err, or a failed
       status errmsg matching the error rule rs_memory) counts in
@@ -181,7 +182,8 @@ Prev mod: 11/21/2026 by Don Hagler
 Prev mod: 11/23/2026 by Don Hagler
 Prev mod: 11/26/2026 by Don Hagler
 Prev mod: 11/28/2026 by Don Hagler
-Last mod: 11/30/2026 by Don Hagler
+Prev mod: 11/30/2026 by Don Hagler
+Last mod: 12/19/2026 by Don Hagler
 """
 
 import argparse
@@ -215,7 +217,8 @@ CONFIG_DEFAULTS = {
     # output roots under each device's rootdir, by the script's dir argument
     'device_roots': {'proc_rootdir': 'cmig_proc', 'fsurf_rootdir': 'freesurfer',
                      'analysis_rootdir': 'cmig_analysis',
-                     'postqc_rootdir': 'cmig_postqc', 'rawqc_rootdir': 'cmig_rawqc'},
+                     'postqc_rootdir': 'cmig_postqc', 'rawqc_rootdir': 'cmig_rawqc',
+                     'reg_rootdir': 'cmig_reg'},
     # make_opts options for the job scripts (e.g. func_flag, cleanup_flag,
     #   appdir, appver, pydir; image, image_binds and fs_license for jobs
     #   that run the image through run.py); dataset_name (e.g. "ABCD Study")
@@ -655,11 +658,13 @@ def set_state(row, state, errmsg=None):
 
 
 def device_dirs(config, jt, device):
-    """The root dirs of a job type's script for one device."""
+    """The root dirs of a job type's script for one device; reg_rootdir,
+    where device_roots has none, as cmig_pipeline_bids defaults it."""
     dirs = {'raw_rootdir': config['raw_rootdir']}
     for key, sub in jt['device_roots'].items():
         dirs[key] = os.path.join(device['rootdir'], sub)
-    return dirs
+    return mkjobs.set_reg_rootdir(jt['script_name'], dirs,
+                                  (jt['opts'] or {}).get('reg_flag'))
 
 
 #############################################################################
@@ -795,10 +800,11 @@ def log_local_tmp(row):
         return False
 
 
-def copy_job_logs(row, script_name, dirs, log):
-    """Copy a settled job's .out and .err into each output root's logs/.
-    Done here rather than in the job script, since a job's .out is still open
-    at its own end and a job the scheduler kills never reaches a last line."""
+def copy_job_logs(row, script_name, device_rootdir, log):
+    """Copy a settled job's .out and .err into the device rootdir's logs/,
+    outside the output roots. Done here rather than in the job script, since
+    a job's .out is still open at its own end and a job the scheduler kills
+    never reaches a last line."""
     src = job_log_base(row)
     if src is None or not os.path.isfile(src + '.out'):
         return
@@ -806,20 +812,18 @@ def copy_job_logs(row, script_name, dirs, log):
     stamp = datetime.datetime.fromtimestamp(
         os.path.getmtime(src + '.out')).strftime('%y%m%d%H%M')
     stem = '{0}_{1}_desc-{2}{3}'.format(pid, sid, log_step(script_name), stamp)
-    for key in mkjobs._output_roots(mkjobs.SCRIPT_CONFIG[script_name]):
-        root = dirs.get(key)
-        if not root or not os.path.isdir(root):
-            continue
-        logdir = os.path.join(root, 'logs', pid, sid)
-        try:
-            os.makedirs(logdir, exist_ok=True)
-            for ext in ('.out', '.err'):
-                dst = os.path.join(logdir, stem + ext)
-                if os.path.isfile(src + ext) and not os.path.exists(dst):
-                    shutil.copy2(src + ext, dst)
-        except OSError as exc:
-            log('WARNING: {0} {1}: job logs not copied to {2}: {3}'.format(
-                pid, sid, logdir, exc))
+    if not device_rootdir or not os.path.isdir(device_rootdir):
+        return
+    logdir = os.path.join(device_rootdir, 'logs', pid, sid)
+    try:
+        os.makedirs(logdir, exist_ok=True)
+        for ext in ('.out', '.err'):
+            dst = os.path.join(logdir, stem + ext)
+            if os.path.isfile(src + ext) and not os.path.exists(dst):
+                shutil.copy2(src + ext, dst)
+    except OSError as exc:
+        log('WARNING: {0} {1}: job logs not copied to {2}: {3}'.format(
+            pid, sid, logdir, exc))
 
 
 def settle(tables, config, answers, devices_by_name, log, dry_run=False,
@@ -857,7 +861,7 @@ def settle(tables, config, answers, devices_by_name, log, dry_run=False,
         opts = jt['job_opts']
         dirs = device_dirs(config, jt, device)
         if not dry_run:
-            copy_job_logs(row, jt['script_name'], dirs, log)
+            copy_job_logs(row, jt['script_name'], device['rootdir'], log)
         status, errmsg = mkjobs.check_session(
             jt['script_name'], row['participant_id'], row['session_id'],
             dirs, opts, delay_flags=jt['delay_flags'])

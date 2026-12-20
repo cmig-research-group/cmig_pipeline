@@ -20,7 +20,8 @@ function [vol,M]= fs_reorient(vol,M,out_orient)
 %   and center coordinates in vox2ras matrix will not be adjusted
 %
 % Created:  02/24/12 by Vijay Venkatraman
-% Last Mod: 05/21/12 by Don Hagler
+% Prev Mod: 05/21/12 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -61,6 +62,7 @@ M = M(:,[permvec,4]);
 
 % calculate center of volume
 volsz= size(vol);
+volsz(end+1:3) = 1; % size drops trailing singleton dims (single-slice volume)
 in_ctr_vox = (volsz(permvec))/2+1;
 in_ctr = M(1:3,:)*[in_ctr_vox 1]';
 

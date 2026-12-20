@@ -30,11 +30,8 @@ function [qcinfo,errcode,errmsg] = cmig_detect_brain_cutoff(qcinfo, fnames, fnam
 %   errmsg: error message string (empty if no error)
 %
 % Created:  05/21/2026 by Don Hagler
-% Prev Mod: 05/21/2026 by Don Hagler
-% Prev Mod: 06/08/2026 by Don Hagler
-% Prev Mod: 08/07/2026 by Don Hagler
-% Prev Mod: 10/01/2026 by Don Hagler
-% Last Mod: 11/02/2026 by Don Hagler
+% Prev Mod: 11/02/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 errcode = 0; errmsg = [];
@@ -85,7 +82,8 @@ for f=1:length(fnames)
       M_T1_to_EPI = M_reg;
       break;
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 end
 if isempty(M_T1_to_EPI)

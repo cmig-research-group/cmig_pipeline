@@ -58,15 +58,19 @@ function [outdir,errcode,errmsg] = cmig_rawqc_bids(participant_id,session_id,inp
 %   outdir: output directory for the specified modality
 %     form: {output_rootdir}/{participant_id}/{session_id}/{modality}
 %   errcode: error code (0 = success, 1 = error)
-%     a per-scan failure does not set errcode if at least one scan succeeds
+%     a per-scan failure, or a failure within a scan that still gets its
+%     row, sets errcode unless it is a refusal (its message starts
+%     "not processed:"); a refusal sets errcode only if every scan was refused
 %   errmsg: error message string (empty if no error)
-%     accumulates per-scan failure messages, which are also recorded in
-%     {participant_id}_{session_id}_desc-rawqc_errors.tsv so that reruns
-%     retry the failed scans and keep the failure record in the status file
+%     accumulates per-scan failure messages, which are also recorded, with
+%     the failures within a scan that still gets its row (errtype failed or
+%     warning), in {participant_id}_{session_id}_desc-rawqc_errors.tsv so
+%     that reruns retry the failed scans and keep the failure record in the
+%     status file; a rerun after errcode 1 reprocesses the modality
 %
 % Created:  02/24/2026 by Don Hagler
-% Prev Mod: 12/01/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -94,7 +98,7 @@ procflag = check_output(parms);
 if ~procflag
   outdir = parms.outdir;
   % keep per-scan failure record from a previous run in the status file
-  errmsg = read_scan_errors(parms);
+  [errcode,errmsg] = read_scan_errors(parms);
   cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,'desc-rawqc',errcode,errmsg,[],startdate,procflag);
   return;
 end
@@ -113,7 +117,6 @@ stypes = get_bids_stypes(parms.fnames_data);
 all_qcstruct = {};
 failed_scans = {};
 scan_warnings = {};
-resource_flag = 0;
 for s=1:length(stypes)
   stype = stypes{s};
 
@@ -146,10 +149,9 @@ for s=1:length(stypes)
           save(fname_qcinfo_mat,'auto_qcinfo');
         end
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         scan_errmsg = sprintf('%s: %s',fstem,me.message);
         fprintf('%s: ERROR: %s\n',mfilename,scan_errmsg);
-        % a resource error fails the modality, even if other scans succeed
-        if cmig_is_resource_error(me), resource_flag = 1; end
       end
     else
       tmp = load(fname_qcinfo_mat,'auto_qcinfo');
@@ -162,7 +164,7 @@ for s=1:length(stypes)
     if ~isempty(auto_qcinfo)
       tmp_errmsg = mmil_getfield(auto_qcinfo,'errmsg',[]);
       if ~isempty(tmp_errmsg)
-        scan_warnings{end+1} = sprintf('%s: %s',fstem,tmp_errmsg);
+        scan_warnings{end+1} = struct('fstem',fstem,'errmsg',tmp_errmsg);
       end
     end
     if ~isempty(auto_qcinfo)
@@ -205,12 +207,9 @@ if ~isempty(all_qcstruct)
   write_session_rawqc(all_qcstruct,fname_session_tsv,parms);
 end
 
-% record per-scan failures; job fails outright only if no scan succeeded
-[errcode,errmsg] = record_scan_errors(failed_scans,all_qcstruct,parms);
-if resource_flag, errcode = 1; end
-for i=1:length(scan_warnings)
-  errmsg = cmig_append_errmsg(errmsg,scan_warnings{i});
-end
+% record per-scan failures; errcode 1 for any failure or warning but a
+%   refusal, or all refused
+[errcode,errmsg] = record_scan_errors(failed_scans,scan_warnings,all_qcstruct,parms);
 
 if parms.cleanup_flag
   cleanup_errmsg = cmig_cleanup_tmpdirs(parms.outdir,parms.tmpdir);
@@ -360,6 +359,8 @@ function procflag = check_output(parms)
   procflag = 1;
   mmil_mkdir(parms.outdir);
   if parms.forceflag, return; end
+  % reprocess if the previous run ended with errcode 1
+  if read_status_errcode(parms), return; end
   fname_tsv = sprintf('%s/%s_%s_desc-session_rawqc.tsv',...
     parms.outdir,parms.participant_id,parms.session_id);
   if ~exist(fname_tsv,'file'), return; end
@@ -384,12 +385,35 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+function prev_errcode = read_status_errcode(parms)
+  % errcode of the modality's existing status file; 0 if none or unreadable
+  prev_errcode = 0;
+  fname_status = sprintf('%s/%s_%s_desc-rawqc_status.tsv',...
+    parms.outdir,parms.participant_id,parms.session_id);
+  if ~exist(fname_status,'file'), return; end
+  try
+    raw = mmil_readtext(fname_status,'\t');
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
+    return;
+  end
+  if size(raw,1) < 2, return; end
+  j = find(strcmp(raw(1,:),'errcode'),1);
+  if isempty(j), return; end
+  val = raw{2,j};
+  if ischar(val), val = str2double(val); end
+  if isnumeric(val) && isscalar(val) && val==1, prev_errcode = 1; end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 function found = tsv_contains_fstem(fname_tsv,fstem)
   % check whether any row of a series-level TSV refers to this scan
   found = false;
   try
     raw = mmil_readtext(fname_tsv,'\t');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if size(raw,1) < 2, return; end
@@ -413,18 +437,17 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [errcode,errmsg] = record_scan_errors(failed_scans,all_qcstruct,parms)
-  % write per-scan failures to a persistent errors file next to the status
-  % file so the record survives reruns; remove the file when all scans succeed
-  errcode = 0; errmsg = [];
+function [errcode,errmsg] = record_scan_errors(failed_scans,scan_warnings,all_qcstruct,parms)
+  % write per-scan failures and scan warnings to a persistent errors file
+  % next to the status file so the record survives reruns; remove the file
+  % when there are neither
+  [errcode,errmsg] = apply_errcode_rule(failed_scans,scan_warnings,isempty(all_qcstruct));
   fname_errors = get_errors_fname(parms);
-  if isempty(failed_scans)
+  if isempty(failed_scans) && isempty(scan_warnings)
     if exist(fname_errors,'file'), delete(fname_errors); end
     return;
   end
-  msgs = cellfun(@(x) x.errmsg,failed_scans,'UniformOutput',false);
-  errmsg = strjoin(msgs,'; ');
-  if isempty(all_qcstruct), errcode = 1; end
+  % errtype: failed (scan has no row) or warning (scan has its row)
   rows = {};
   for i=1:length(failed_scans)
     row = [];
@@ -432,6 +455,16 @@ function [errcode,errmsg] = record_scan_errors(failed_scans,all_qcstruct,parms)
     row.session_id = parms.session_id;
     row.fstem = failed_scans{i}.fstem;
     row.errmsg = failed_scans{i}.errmsg;
+    row.errtype = 'failed';
+    rows{end+1} = row;
+  end
+  for i=1:length(scan_warnings)
+    row = [];
+    row.participant_id = parms.participant_id;
+    row.session_id = parms.session_id;
+    row.fstem = scan_warnings{i}.fstem;
+    row.errmsg = scan_warnings{i}.errmsg;
+    row.errtype = 'warning';
     rows{end+1} = row;
   end
   write_rawqc_tsv(rows,fname_errors,parms);
@@ -439,22 +472,87 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function errmsg = read_scan_errors(parms)
-  % read per-scan failure messages recorded by a previous run
-  errmsg = [];
+function [errcode,errmsg] = apply_errcode_rule(failed_scans,scan_warnings,norows_flag)
+  % errcode 1 for any failure or warning but a refusal, or all refused
+  %   (norows_flag: no scan got its row)
+  errcode = 0; errmsg = [];
+  % scan warnings (scan has its row) split into refusals and other messages
+  warn_np = {}; warn_other = {};
+  for i=1:length(scan_warnings)
+    parts = strtrim(strsplit(scan_warnings{i}.errmsg,'; '));
+    np = strncmp(parts,'not processed:',length('not processed:'));
+    if any(np)
+      warn_np{end+1} = sprintf('%s: %s',scan_warnings{i}.fstem,strjoin(parts(np),'; '));
+    end
+    if any(~np)
+      warn_other{end+1} = sprintf('%s: %s',scan_warnings{i}.fstem,strjoin(parts(~np),'; '));
+    end
+  end
+  if isempty(failed_scans)
+    if ~isempty(warn_other)
+      % refusal warnings left out, as for refused scans below
+      errcode = 1;
+      errmsg = strjoin(warn_other,'; ');
+    elseif ~isempty(warn_np)
+      errmsg = strjoin(warn_np,'; ');
+    end
+    return;
+  end
+  msgs = cellfun(@(x) x.errmsg,failed_scans,'UniformOutput',false);
+  fstems = cellfun(@(x) x.fstem,failed_scans,'UniformOutput',false);
+  reasons = cellfun(@(x,y) regexprep(x,['^' regexptranslate('escape',y) ': '],''),...
+    msgs,fstems,'UniformOutput',false);
+  refused = strncmp(reasons,'not processed:',length('not processed:'));
+  if ~all(refused) || ~isempty(warn_other)
+    % refusals left out of errmsg (refused scans kept in the errors file), so
+    %   the rounds do not class the failure as a refusal
+    errcode = 1;
+    errmsg = strjoin([msgs(~refused),warn_other],'; ');
+  elseif norows_flag
+    % every scan refused: the refusal leads, so the message keeps its prefix
+    errcode = 1;
+    reasons = regexprep(reasons,'^not processed:\s*','');
+    errmsg = ['not processed: ' strjoin(cellfun(@(x,y) sprintf('%s: %s',x,y),...
+      fstems,reasons,'UniformOutput',false),'; ')];
+  else
+    errmsg = strjoin([msgs,warn_np],'; ');
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function [errcode,errmsg] = read_scan_errors(parms)
+  % per-scan failures and scan warnings recorded by a previous run, with the
+  %   errcode rule of record_scan_errors; a file without errtype holds only
+  %   failed scans
+  errcode = 0; errmsg = [];
   fname_errors = get_errors_fname(parms);
   if ~exist(fname_errors,'file'), return; end
   try
     raw = mmil_readtext(fname_errors,'\t');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if size(raw,1) < 2, return; end
-  j = find(strcmp(raw(1,:),'errmsg'),1);
-  if isempty(j), return; end
-  msgs = raw(2:end,j);
-  msgs = msgs(cellfun(@ischar,msgs));
-  errmsg = strjoin(msgs,'; ');
+  jm = find(strcmp(raw(1,:),'errmsg'),1);
+  if isempty(jm), return; end
+  jf = find(strcmp(raw(1,:),'fstem'),1);
+  jt = find(strcmp(raw(1,:),'errtype'),1);
+  failed_scans = {}; scan_warnings = {};
+  for i=2:size(raw,1)
+    msg = raw{i,jm};
+    if ~ischar(msg), continue; end
+    fstem = '';
+    if ~isempty(jf) && ischar(raw{i,jf}), fstem = raw{i,jf}; end
+    if ~isempty(jt) && strcmp(raw{i,jt},'warning')
+      scan_warnings{end+1} = struct('fstem',fstem,'errmsg',msg);
+    else
+      failed_scans{end+1} = struct('fstem',fstem,'errmsg',msg);
+    end
+  end
+  % reached only when every expected scan has its row, so not all refused
+  [errcode,errmsg] = apply_errcode_rule(failed_scans,scan_warnings,0);
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -585,6 +683,8 @@ function auto_qcinfo = check_sMRI(fname,stype,parms)
   fstem = get_fstem(fname_mgh);
   fname_brainmask = create_brainmask(fname_mgh,parms);
   if isempty(fname_brainmask), return; end
+  % every metric here needs the mask
+  check_empty_mask(fname_brainmask);
   auto_qcinfo.brain_vol = calc_brain_vol(fname_brainmask,auto_qcinfo,parms,fstem);
   auto_qcinfo.brain_SNR = calc_brain_SNR(fname_mgh,fname_brainmask,parms);
   auto_qcinfo.nonbrain_SNR = calc_nonbrain_SNR(fname_mgh,fname_brainmask,parms);
@@ -608,11 +708,14 @@ function auto_qcinfo = check_fmap(fname,stype,parms)
   end
   fname_mgh = import_data(fname,parms.tmpdir,parms.in_ext);
   auto_qcinfo = init_auto_qcinfo(fname,fname_mgh,stype,parms);
+  check_nslices(auto_qcinfo);
   auto_qcinfo.fwhm = [];
   fstem = get_fstem(fname_mgh);
   [src_entities,src_suffix] = split_bids_fstem(fstem);
   fname_brainmask = create_brainmask(fname_mgh,parms);
   if isempty(fname_brainmask), return; end
+  % all but the line_* detector need the mask
+  check_empty_mask(fname_brainmask);
   [auto_qcinfo.line_artifact,auto_qcinfo.line2_artifact] = ...
     detect_lines(fname_mgh,parms,fname_brainmask);
   auto_qcinfo.FOV_cutoff = detect_FOV_cutoff(fname_brainmask,parms,src_entities,src_suffix);
@@ -631,10 +734,21 @@ function auto_qcinfo = check_fMRI(fname,stype,parms)
   end
   fname_mgh = import_data(fname,parms.tmpdir,parms.in_ext);
   auto_qcinfo = init_auto_qcinfo(fname,fname_mgh,stype,parms);
+  check_nslices(auto_qcinfo);
   fstem = get_fstem(fname_mgh);
   [src_entities,src_suffix] = split_bids_fstem(fstem);
   [fname_brainmask,auto_qcinfo] = calc_fmri_multiframe_metrics(fname_mgh,auto_qcinfo,parms);
   if isempty(fname_brainmask), return; end
+  % empty mask: the scan keeps its row with motion, the masked metrics n/a
+  if is_empty_mask(fname_brainmask)
+    auto_qcinfo.brain_tSNR = [];
+    auto_qcinfo.fwhm = [];
+    auto_qcinfo.fwhm_raw = [];
+    auto_qcinfo.errmsg = cmig_append_errmsg(auto_qcinfo.errmsg,...
+      'not processed: empty brain mask');
+    fprintf('%s: WARNING: %s: not processed: empty brain mask\n',mfilename,fstem);
+    return;
+  end
   [auto_qcinfo.line_artifact,auto_qcinfo.line2_artifact] = ...
     detect_lines(fname_mgh,parms,fname_brainmask);
   auto_qcinfo.FOV_cutoff = detect_FOV_cutoff(fname_brainmask,parms,src_entities,src_suffix);
@@ -652,10 +766,14 @@ function auto_qcinfo = check_dMRI(fname,stype,parms)
   end
   fname_mgh = import_data(fname,parms.tmpdir,parms.in_ext);
   auto_qcinfo = init_auto_qcinfo(fname,fname_mgh,stype,parms);
+  check_nslices(auto_qcinfo);
   fstem = get_fstem(fname_mgh);
   [src_entities,src_suffix] = split_bids_fstem(fstem);
   fname_brainmask = create_brainmask(fname_mgh,parms);
   if isempty(fname_brainmask), return; end
+  % all but the line_* detector need the mask (the motion correction makes
+  %   its own mask from the same data)
+  check_empty_mask(fname_brainmask);
   [auto_qcinfo.line_artifact,auto_qcinfo.line2_artifact] = ...
     detect_lines(fname_mgh,parms,fname_brainmask);
   auto_qcinfo.FOV_cutoff = detect_FOV_cutoff(fname_brainmask,parms,src_entities,src_suffix);
@@ -691,6 +809,33 @@ function [qmat,errcode,errmsg] = check_qmat(qmat,nframes)
       nframes,ndirs);
     fprintf('%s: WARNING: %s\n',mfilename,errmsg);
     errcode = 1;
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function check_nslices(auto_qcinfo)
+  % refuse 3 or fewer slices: autoqc_detect_lines takes peaks of a profile
+  %   along the slice axis with nslices-1 samples, and findpeaks needs 3
+  nslices = auto_qcinfo.imginfo.volsz(3);
+  if nslices <= 3
+    error('%s',sprintf('not processed: %d slices (line artifact detection needs at least 4)',nslices));
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function empty_flag = is_empty_mask(fname_brainmask)
+  vol = fs_load_mgh(fname_brainmask);
+  empty_flag = ~any(vol(:)>0);
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function check_empty_mask(fname_brainmask)
+  % refuse a scan whose brain mask is empty (no row)
+  if is_empty_mask(fname_brainmask)
+    error('%s','not processed: empty brain mask');
   end
 return;
 
@@ -1374,6 +1519,7 @@ function check_for_brainmask(fname,parms)
     try
       fs_load_nifti(fname,1);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       fprintf('%s: WARNING: %s\n',mfilename,me.message);
       if exist(fname,'file'), delete(fname); end
     end
@@ -1562,6 +1708,12 @@ function [motion,censor,shells,dmri_diff,errmsg] = ...
       if parms.verbose
         fprintf('%s: checking dMRI fit for %s...\n',mfilename,fname);
       end
+      % refuse without a b=0 or a b>0 frame
+      errmsg = check_dmri_bvals(auto_qcinfo.scaninfo);
+      if ~isempty(errmsg)
+        fprintf('%s: WARNING: %s\n',mfilename,errmsg);
+        return;
+      end
       % perform eddy current and motion correction
       %   and calculate mean frame to frame motion
       try
@@ -1596,7 +1748,7 @@ function [motion,censor,shells,dmri_diff,errmsg] = ...
       ndirs   = size(data.qmat,1);
       nframes = size(data.vol,4);
       if nframes ~= ndirs
-        errmsg = sprintf('mismatch between number of frames (%d) and directions in qmat (%d), skipping dMRI fit',...
+        errmsg = sprintf('not processed: mismatch between number of frames (%d) and directions in qmat (%d), skipping dMRI fit',...
           nframes,ndirs);
         fprintf('%s: WARNING: %s\n',mfilename,errmsg);
         return;
@@ -1639,6 +1791,28 @@ function [motion,censor,shells,dmri_diff,errmsg] = ...
     else
       load(fname_out);
     end
+  end
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function errmsg = check_dmri_bvals(scaninfo)
+  % b=0 as in dti_estimate_motion: b <= b0_thresh (10) or a direction shorter
+  %   than smf (1e-5); bvals as in calc_dmri_motion
+  errmsg = [];
+  qmat = scaninfo.qmat;
+  if isfield(scaninfo,'bvals') && ~isempty(scaninfo.bvals)
+    bvals = scaninfo.bvals(:);
+  else
+    bvals = scaninfo.bval*sum(qmat.^2,2);
+  end
+  if isempty(qmat) || numel(bvals)~=size(qmat,1), return; end
+  qlength = sqrt(sum(qmat.^2,2));
+  i_b0 = find(qlength<1e-5 | bvals<=10);
+  if isempty(i_b0)
+    errmsg = 'not processed: no b=0 frames found';
+  elseif length(i_b0) == size(qmat,1)
+    errmsg = 'not processed: no b>0 frames found';
   end
 return;
 

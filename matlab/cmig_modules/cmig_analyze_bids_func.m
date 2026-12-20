@@ -163,8 +163,8 @@ function [outdir,errcode,errmsg] = cmig_analyze_bids_func(participant_id,session
 %   errmsg: error message string
 %
 % Created:  04/21/2026 by Don Hagler
-% Prev Mod: 12/10/2026 by Don Hagler
-% Last Mod: 12/12/2026 by Don Hagler
+% Prev Mod: 12/16/2026 by Don Hagler
+% Last Mod: 12/17/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -202,52 +202,73 @@ end
 
 % process data
 if procflag
-  % notch filter motion estimates for aliased respiration signals
-  %   applied here only; downstream mc_resp_flag defaults stay false
-  if parms.mc_resp_flag
-    [errcode,tmp_errmsg,parms] = filter_motion_tsvs(parms);
-    errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-    if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
+  % the messages of a successful earlier run are kept, those of skipped steps
+  %   among them; cmig_append_errmsg adds only new ones
+  if ~parms.forceflag
+    [prev_errcode,prev_errmsg] = status_errcode(sprintf('%s/%s_desc-analyze_status.tsv',...
+      parms.outdir,parms.outstem));
+    if prev_errcode == 0, errmsg = prev_errmsg; end
   end
 
-  % remove the dummy TRs, and pre-normalize voxelwise data to percent signal
-  %   change and/or despike; called unconditionally so the dummies come off
-  %   even when norm_flag and despike_flag are both 0
-  [errcode,tmp_errmsg,parms] = normalize_runs(parms);
-  errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-  if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
-
-  % calculate average time series for each ROI for each run
-  [errcode,tmp_errmsg,parms] = extract_tseries(parms);
-  errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
-  if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
-
-  if parms.deconv_flag
-    % the deconvolution sees only the runs with an events file
-    dparms = subset_deconv_runs(parms);
-
-    % prepare TR, motion, stim, and GLT files for deconvolution
-    [errcode,tmp_errmsg,dparms] = prep_deconv(dparms);
-    if errcode && strncmp(tmp_errmsg,'not processed:',14)
-      % a refusal goes first, where the rounds look for its prefix
-      errmsg = cmig_append_errmsg(tmp_errmsg,errmsg);
-    else
+  % each step runs only when its outputs are missing; the deconvolution
+  %   reads the per-run extracted time series (tmpdir), so it needs the extraction
+  deconv_step = parms.deconv_flag && ~deconv_outputs_exist(parms);
+  extract_step = deconv_step || ~concat_tseries_exist(parms);
+  if parms.deconv_flag && ~deconv_step
+    fprintf('%s: deconvolution outputs there; deconvolution skipped\n',mfilename);
+  end
+  if ~extract_step
+    fprintf('%s: concatenated time series there; extraction skipped\n',mfilename);
+    % the concatenation takes these, but reads none when its output exists
+    parms.fnames_extract = parms.fnames_data;
+  else
+    % notch filter motion estimates for aliased respiration signals
+    %   applied here only; downstream mc_resp_flag defaults stay false
+    if parms.mc_resp_flag
+      [errcode,tmp_errmsg,parms] = filter_motion_tsvs(parms);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
     end
-    if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
 
-    % run per-run design deconvolution to produce per-run design matrices
-    [errcode,tmp_errmsg,dparms] = prep_design_per_run(dparms);
+    % remove the dummy TRs, and pre-normalize voxelwise data to percent signal
+    %   change and/or despike; called unconditionally so the dummies come off
+    %   even when norm_flag and despike_flag are both 0
+    [errcode,tmp_errmsg,parms] = normalize_runs(parms);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
     if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
 
-    % the concat below indexes the designs by session run, and keeps every run,
-    %   so an excluded run gets an empty entry. cmig_concat_fmri_roi_tseries
-    %   loads a design only when its entry names a file, leaving that run's
-    %   design zero, so it contributes nothing to taskpred or residual while
-    %   the time series keeps its full length
-    parms.fnames_design_per_run = cell(length(parms.fnames_data),1);
-    parms.fnames_design_per_run(dparms.run_index) = dparms.fnames_design_per_run;
+    % calculate average time series for each ROI for each run
+    [errcode,tmp_errmsg,parms] = extract_tseries(parms);
+    errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+    if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
+
+    if parms.deconv_flag
+      % the deconvolution sees only the runs with an events file
+      dparms = subset_deconv_runs(parms);
+
+      % prepare TR, motion, stim, and GLT files for deconvolution
+      [errcode,tmp_errmsg,dparms] = prep_deconv(dparms);
+      if errcode && strncmp(tmp_errmsg,'not processed:',14)
+        % a refusal goes first, where the rounds look for its prefix
+        errmsg = cmig_append_errmsg(tmp_errmsg,errmsg);
+      else
+        errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      end
+      if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
+
+      % run per-run design deconvolution to produce per-run design matrices
+      [errcode,tmp_errmsg,dparms] = prep_design_per_run(dparms);
+      errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      if errcode, cmig_write_status(parms.participant_id,parms.session_id,parms.outdir,sprintf('task-%s_desc-analyze',parms.task),errcode,errmsg,parms.status_extra,startdate); return; end
+
+      % the concat below indexes the designs by session run, and keeps every run,
+      %   so an excluded run gets an empty entry. cmig_concat_fmri_roi_tseries
+      %   loads a design only when its entry names a file, leaving that run's
+      %   design zero, so it contributes nothing to taskpred or residual while
+      %   the time series keeps its full length
+      parms.fnames_design_per_run = cell(length(parms.fnames_data),1);
+      parms.fnames_design_per_run(dparms.run_index) = dparms.fnames_design_per_run;
+    end
   end
 
   % concatenate ROI time series data across runs
@@ -256,18 +277,21 @@ if procflag
     try
       concat_roi_tseries(parms);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       [errcode,errmsg] = step_failed('concat_roi_tseries',me,errmsg,parms,startdate); return;
     end
     if parms.prep_tseries_flag
       try
         prep_roi_tseries(parms);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         [errcode,errmsg] = step_failed('prep_roi_tseries',me,errmsg,parms,startdate); return;
       end
       if ~isempty(parms.trim_ntpoints_list)
         try
           trim_roi_tseries(parms);
         catch me
+          if cmig_is_resource_error(me), rethrow(me); end
           [errcode,errmsg] = step_failed('trim_roi_tseries',me,errmsg,parms,startdate); return;
         end
       end
@@ -282,6 +306,7 @@ if procflag
         'outstem',parms.outstem,...
         'forceflag',parms.forceflag);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       [errcode,errmsg] = step_failed('cmig_save_vol_info',me,errmsg,parms,startdate); return;
     end
   end
@@ -298,6 +323,7 @@ if procflag
           'fname_tag',sprintf('atlas-ico%d',ico_order),'ico_order',ico_order,...
           'forceflag',parms.forceflag);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         [errcode,errmsg] = step_failed('cmig_save_vol_info',me,errmsg,parms,startdate); return;
       end
       parms.(sprintf('fname_vol_info_ico%d',ico_order)) = fname_vol_info;
@@ -309,6 +335,7 @@ if procflag
     try
       run_roi_corr(parms);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       [errcode,errmsg] = step_failed('run_roi_corr',me,errmsg,parms,startdate); return;
     end
   end
@@ -319,6 +346,7 @@ if procflag
       try
         parms = concat_ico_tseries(parms,ico_order);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         [errcode,errmsg] = step_failed('concat_ico_tseries',me,errmsg,parms,startdate); return;
       end
     end
@@ -326,12 +354,14 @@ if procflag
       try
         prep_ico_tseries(parms);
       catch me
+        if cmig_is_resource_error(me), rethrow(me); end
         [errcode,errmsg] = step_failed('prep_ico_tseries',me,errmsg,parms,startdate); return;
       end
       if ~isempty(parms.trim_ntpoints_list)
         try
           trim_ico_tseries(parms);
         catch me
+          if cmig_is_resource_error(me), rethrow(me); end
           [errcode,errmsg] = step_failed('trim_ico_tseries',me,errmsg,parms,startdate); return;
         end
       end
@@ -339,11 +369,12 @@ if procflag
     try
       calc_ico_corr(parms);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       [errcode,errmsg] = step_failed('calc_ico_corr',me,errmsg,parms,startdate); return;
     end
   end
 
-  if parms.deconv_flag
+  if deconv_step
     % dparms still holds what the preparation above set up; it only needs the
     %   handful of fields the stages in between added to parms
     dparms = refresh_deconv_parms(dparms,parms);
@@ -614,6 +645,7 @@ function [parms,errcode,errmsg] = check_input(parms)
     try
       scan_info = jsondecode(fileread(parms.fnames_info{1}));
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errcode = 1;
       errmsg = sprintf('failed to load json file %s:\n%s',parms.fnames_info{1},me.message);
       fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -861,6 +893,7 @@ function [parms,errcode,errmsg] = drop_short_runs(parms)
     try
       [~,~,volsz] = cmig_read_nifti(parms.fnames_data{i},1);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errcode = 1;
       errmsg = sprintf('failed to read header of %s:\n%s',parms.fnames_data{i},me.message);
       return;
@@ -894,10 +927,10 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function errcode = status_errcode(fname)
+function [errcode,errmsg] = status_errcode(fname)
   % the errcode of a status file (cmig_write_status), or NaN when the file is
-  %   absent or has none
-  errcode = NaN;
+  %   absent or has none; and its errmsg ([] for n/a)
+  errcode = NaN; errmsg = [];
   if ~exist(fname,'file'), return; end
   lines = regexp(fileread(fname),'\r?\n','split');
   lines = lines(~cellfun(@isempty,lines));
@@ -907,6 +940,10 @@ function errcode = status_errcode(fname)
   i = find(strcmp(header,'errcode'),1);
   if isempty(i) || i > length(vals), return; end
   errcode = str2double(vals{i});
+  i = find(strcmp(header,'errmsg'),1);
+  if ~isempty(i) && i <= length(vals) && ~strcmp(vals{i},'n/a')
+    errmsg = strtrim(vals{i});
+  end
 return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -942,6 +979,7 @@ return;
 
 function [parms,procflag] = check_output(parms)
   procflag = 0;
+  parms.output_files = {};
 
   % set output file stem and temporary directory
   if ~isempty(parms.task) && ~iscell(parms.task)
@@ -980,6 +1018,10 @@ function [parms,procflag] = check_output(parms)
     end
     for ico_order = parms.corr_ico_order
       suffix_list{end+1} = sprintf('atlas-ico%d_corrmat',ico_order);
+      if parms.prep_tseries_flag && parms.deconv_flag
+        suffix_list{end+1} = sprintf('atlas-ico%d_desc-taskpred_corrmat',ico_order);
+        suffix_list{end+1} = sprintf('atlas-ico%d_desc-residual_corrmat',ico_order);
+      end
     end
     if parms.prep_tseries_flag
       prep_atlases = {'gpaseg','dskaseg','dstaseg','gpdstdskaseg'};
@@ -1014,16 +1056,20 @@ function [parms,procflag] = check_output(parms)
         end
       end
     end
-    % trimmed ico corr (flag=0 only; consistent with non-trim ico corr in suffix_list above)
+    % trimmed ico corr; calc_ico_corr writes these last, so every one is listed
     if ~isempty(parms.trim_ntpoints_list)
+      trim_flags = [0];
+      if parms.deconv_flag, trim_flags = [0,1,2]; end
       for ti = 1:length(parms.all_trim_minutes)
         trim_min = parms.all_trim_minutes(ti);
-        % bids_tagged_instem inserts tag before last word, so
-        %   '{outstem}_atlas-ico3_corrmat' + '_desc-trim5' → '{outstem}_atlas-ico3_desc-trim5_corrmat'
-        ttag_s = trim_corr_tag(0,trim_min);
-        ttag_s = ttag_s(2:end); % strip leading underscore
-        for ico_order = parms.corr_ico_order
-          suffix_list{end+1} = sprintf('atlas-ico%d_%s_corrmat',ico_order,ttag_s);
+        for flag = trim_flags
+          % bids_tagged_instem inserts tag before last word, so
+          %   '{outstem}_atlas-ico3_corrmat' + '_desc-trim5' → '{outstem}_atlas-ico3_desc-trim5_corrmat'
+          ttag_s = trim_corr_tag(flag,trim_min);
+          ttag_s = ttag_s(2:end); % strip leading underscore
+          for ico_order = parms.corr_ico_order
+            suffix_list{end+1} = sprintf('atlas-ico%d_%s_corrmat',ico_order,ttag_s);
+          end
         end
       end
     end
@@ -1152,6 +1198,8 @@ function [parms,procflag] = check_output(parms)
       end
     end
 
+    parms.output_files = output_files;
+
     % check whether output files exist
     for i=1:length(output_files)
       % cmig_write_fmri_corrmat writes no _corrmat.tsv for an all-NaN
@@ -1181,6 +1229,57 @@ return;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+function flag = concat_tseries_exist(parms)
+  % true when every concatenated time series the steps below read is in outdir
+  flag = false;
+  if parms.forceflag, return; end
+  atlases = {};
+  if parms.roi_flag, atlases = {'gpaseg','dskaseg','dstaseg','gpdstdskaseg'}; end
+  if parms.ico_flag
+    for ico_order = parms.extract_ico_order
+      atlases{end+1} = sprintf('ico%d',ico_order);
+    end
+  end
+  for i = 1:length(atlases)
+    if ~exist(sprintf('%s/%s_atlas-%s_tseries.mat',parms.outdir,parms.outstem,atlases{i}),'file')
+      return;
+    end
+  end
+  flag = true;
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function flag = deconv_outputs_exist(parms)
+  % true when every deconvolution output check_output lists is in outdir: the
+  %   stats and mask files, the fstat and deconv tables, and the task motion
+  %   table, whose dof and mean FD come from the fits
+  flag = false;
+  if parms.forceflag || isempty(parms.output_files), return; end
+  files = parms.output_files;
+  pat = '(_(beta|sem|mask)\.(mat|json|func\.gii)|_(fstat|deconv|motionqc)\.tsv)$';
+  files = files(~cellfun(@isempty,regexp(files,pat,'once')));
+  % check_output lists only the sidecar of each surface and volume stats file
+  ind = find(~cellfun(@isempty,regexp(files,'_(beta|sem)\.json$','once')));
+  for i = ind(:)'
+    if ~isempty(strfind(files{i},'_hemi-'))
+      files{end+1} = regexprep(files{i},'\.json$','.func.gii');
+    else
+      files{end+1} = regexprep(files{i},'\.json$','.nii.gz');
+    end
+  end
+  % the one deconvolved run's files are the session's too
+  if length(parms.ind_deconv_runs) == 1
+    files = [files,regexprep(files,'_run-\d+_','_')];
+  end
+  for i = 1:length(files)
+    if ~exist(files{i},'file'), return; end
+  end
+  flag = true;
+return;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 function flag = deconv_skipped_tsv(fname_tsv)
   % true for an fstat TSV whose values are all n/a: written so for a
   %   deconvolution skipped for too few frames after censoring (a fitted
@@ -1203,7 +1302,8 @@ function flag = corrmat_tsv_expected(fname_tsv)
   if ~exist(fname_mat,'file'), return; end
   try
     tmp = load(fname_mat,'corrmat');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if ~isfield(tmp,'corrmat'), return; end
@@ -1258,6 +1358,7 @@ function [errcode,errmsg,parms] = extract_tseries(parms)
       'extract_ico_smooth',parms.extract_ico_smooth,...
       'forceflag',parms.forceflag);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errcode = 1;
     errmsg = me.message;
     fprintf('%s: ERROR: %s\n',mfilename,errmsg);
@@ -1590,6 +1691,7 @@ function calc_ico_corr(parms)
           p2.outstem = bids_tagged_instem(sprintf('%s_atlas-ico%d_corrmat',parms.outstem,ico_order),ttag);
           p2.preproc_flag = p2_preproc_flag;
           if p2_preproc_flag
+            p2.task_residual_flag = task_residual_flag;
             p2.roi_instem = sprintf('%s_atlas-gpdstdskaseg_tseries',parms.outstem);
             p2.trim_ntpoints = round(trim_min * 60 / parms.TR);
             p2.trim_rand_flag = parms.trim_rand_flag;
@@ -1732,6 +1834,7 @@ function trim_roi_tseries(parms)
           'indir',parms.outdir,'instem',instem,...
           'outdir',parms.outdir,'outstem',outstem,...
           'trim_ntpoints',trim_n,...
+          'min_ntpoints',parms.min_ntpoints,...
           'trim_rand_flag',parms.trim_rand_flag,...
           'trim_seed',parms.trim_seed,...
           'forceflag',parms.forceflag);
@@ -1758,6 +1861,7 @@ function trim_ico_tseries(parms)
           'indir',parms.outdir,'instem',instem,...
           'outdir',parms.outdir,'outstem',outstem,...
           'trim_ntpoints',trim_n,...
+          'min_ntpoints',parms.min_ntpoints,...
           'trim_rand_flag',parms.trim_rand_flag,...
           'trim_seed',parms.trim_seed,...
           'forceflag',parms.forceflag);
@@ -1932,6 +2036,9 @@ function errmsg = write_task_motion_tabdat(parms,dparms)
     else
       deconv_meanfd = NaN;
     end
+  elseif parms.deconv_flag
+    % the deconvolution was skipped, its outputs this table among them
+    return;
   end
   cmig_write_tabdat_fmri_motion('indir',parms.outdir,...
     'instem',sprintf('%s_atlas-gpdstdskaseg_corrmat',parms.outstem),...
@@ -2236,7 +2343,8 @@ function [errcode,errmsg,parms] = prep_deconv(parms)
             parms.TR = tmp_json.RepetitionTime;
             break;
           end
-        catch
+        catch me
+          if cmig_is_resource_error(me), rethrow(me); end
         end
       end
     end
@@ -2410,12 +2518,12 @@ function [errcode,errmsg,parms] = run_deconv_design(parms)
   tparms.nodata_nt = nodata_nt;
   tparms.nodata_tr = parms.TR;
   args = mmil_parms2args(tparms,parms.deconv_tags);
-  [~,deconv_errcode] = mmil_run_3dDeconv({},...
+  [~,deconv_errcode,deconv_errmsg] = mmil_run_3dDeconv({},...
     'outstem',outstem_design,...
     'design_flag',true,...
     args{:});
   if deconv_errcode
-    errcode = 1; errmsg = 'mmil_run_3dDeconv failed for design'; return;
+    errcode = 1; errmsg = sprintf('mmil_run_3dDeconv failed for design: %s',deconv_errmsg); return;
   end
 
 return;
@@ -2463,10 +2571,10 @@ function [errcode,errmsg] = run_deconv_ico(parms)
     else
       outstem_ico = sprintf('%s/ico%d_deconv_%s_3dDeconv',parms.tmpdir,parms.ico_order,hemi);
     end
-    [tmp_out,deconv_errcode] = mmil_run_3dDeconv(fnames_ico_nii,...
+    [tmp_out,deconv_errcode,deconv_errmsg] = mmil_run_3dDeconv(fnames_ico_nii,...
       deconv_args{:},'outstem',outstem_ico);
     if deconv_errcode
-      errcode = 1; errmsg = sprintf('mmil_run_3dDeconv failed for ico hemi=%s',hemi); return;
+      errcode = 1; errmsg = sprintf('mmil_run_3dDeconv failed for ico hemi=%s: %s',hemi,deconv_errmsg); return;
     end
     deconv_brik_to_mgh(tmp_out.glm_results_brik,...
       sprintf('%s.mgh',outstem_ico),parms.forceflag);
@@ -2514,10 +2622,10 @@ function [errcode,errmsg] = run_deconv_roi(parms)
   else
     outstem_roi = sprintf('%s/roi_deconv_3dDeconv',parms.tmpdir);
   end
-  [tmp_out_roi,deconv_errcode] = mmil_run_3dDeconv(fnames_roi_nii,...
+  [tmp_out_roi,deconv_errcode,deconv_errmsg] = mmil_run_3dDeconv(fnames_roi_nii,...
     deconv_args{:},'outstem',outstem_roi);
   if deconv_errcode
-    errcode = 1; errmsg = 'mmil_run_3dDeconv failed for roi'; return;
+    errcode = 1; errmsg = sprintf('mmil_run_3dDeconv failed for roi: %s',deconv_errmsg); return;
   end
   deconv_brik_to_mat(tmp_out_roi.glm_results_brik,...
     sprintf('%s.mat',outstem_roi),roinames,parms.forceflag);
@@ -2562,10 +2670,10 @@ function [errcode,errmsg] = run_deconv_vox(parms)
   else
     outstem_vox = sprintf('%s/vox_deconv_3dDeconv',parms.tmpdir);
   end
-  [tmp_out_vox,deconv_errcode] = mmil_run_3dDeconv(fnames_vox_nii,...
+  [tmp_out_vox,deconv_errcode,deconv_errmsg] = mmil_run_3dDeconv(fnames_vox_nii,...
     deconv_args{:},'outstem',outstem_vox);
   if deconv_errcode
-    errcode = 1; errmsg = 'mmil_run_3dDeconv failed for voxelwise'; return;
+    errcode = 1; errmsg = sprintf('mmil_run_3dDeconv failed for voxelwise: %s',deconv_errmsg); return;
   end
   deconv_brik_to_nii(tmp_out_vox.glm_results_brik,...
     sprintf('%s.nii.gz',outstem_vox),parms.forceflag);
@@ -3445,6 +3553,7 @@ function [stim_fnames,stim_fnames_per_run,nevents_by_run_cond,errcode,errmsg] = 
       end
     end
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errcode = 1;
     errmsg = sprintf('stimulus timing files: %s',me.message);
     fprintf('%s: ERROR: %s\n',mfilename,errmsg);

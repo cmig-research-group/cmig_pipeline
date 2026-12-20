@@ -1,5 +1,5 @@
 rule_id	error_class	module	pattern	note
-rs_memory	resource	*	[Oo]ut of [Mm]emory|MATLAB:nomem|exceeds maximum array size|MemoryError|std::bad_alloc|Cannot allocate memory|oom[-_ ]kill|\bKilled\b|\bexit (status |code )?137\b	out of memory (the rounds retry it with more memory)
+rs_memory	resource	*	[Oo]ut of [Mm]emory|MATLAB:nomem|exceeds maximum array size|MemoryError|std::bad_alloc|Cannot allocate memory|[Cc]an.t malloc|Memory allocation .* fails|oom[-_ ]kill|\bKilled\b|\bexit (status |code )?137\b	out of memory (the rounds retry it with more memory)
 rs_disk	resource	*	No space left on device|Disk quota exceeded|\[Errno (28|122)\]	disk full or quota exceeded
 rs_io	resource	*	Input/output error|Stale file handle|\[Errno (5|116)\]	an I/O error or a stale NFS file handle
 np_prefix	not_processed	*	(^|: )not processed:	the refusal contract: a module that declines a session prefixes its errmsg

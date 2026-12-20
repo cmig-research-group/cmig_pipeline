@@ -36,8 +36,8 @@ function [outdir,errcode,errmsg] = cmig_proc_bids_anat(participant_id,session_id
 %   errmsg: error message string (empty if no error)
 %
 % Created:  08/04/2025 by Don Hagler
-% Prev Mod: 12/01/2026 by Don Hagler
-% Last Mod: 12/09/2026 by Don Hagler
+% Prev Mod: 12/14/2026 by Don Hagler
+% Last Mod: 12/18/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -156,6 +156,10 @@ function [parms,errcode,errmsg] = proc_data(parms)
     [fname_data_t1_proc,fname_info_t1_proc,errcodes_t1(s),errmsgs_t1{s}] = proc_scan(...
       parms.fnames_data_t1{s},parms.fnames_info_t1{s},...
       parms,fname_ref,'T1w');
+    % a resource error (e.g. out of memory) stops the module at once
+    if errcodes_t1(s) && cmig_is_resource_error(errmsgs_t1{s})
+      error('%s: %s',mfilename,errmsgs_t1{s});
+    end
     if isempty(fname_ref), fname_ref = fname_data_t1_proc; end
   end
   
@@ -167,6 +171,9 @@ function [parms,errcode,errmsg] = proc_data(parms)
     [fname_data_t2_proc,fname_info_t2_proc,errcodes_t2(s),errmsgs_t2{s}] = proc_scan(...
       parms.fnames_data_t2{s},parms.fnames_info_t2{s},...
       parms,fname_ref,'T2w');
+    if errcodes_t2(s) && cmig_is_resource_error(errmsgs_t2{s})
+      error('%s: %s',mfilename,errmsgs_t2{s});
+    end
   end
 
   % set errcode and errmsg based on errcodes and errmsgs
@@ -196,6 +203,7 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
   try
     scan_info = jsondecode(fileread(fname_info));
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     error('failed to load json file %s:\n%s',fname_info,me.message);
   end
 
@@ -478,11 +486,35 @@ function [fname_out,errcode,errmsg] = grad_unwarp(fname_in,scan_info,gradunwarp_
       end
       return;
     end
+    % get permutation that makes the slice axis the third voxel axis
+    % NOTE: through-plane and in-plane unwarps (unwarpflag 1 and 2) act on the
+    %   third voxel axis, but dcm2niix may reorder the acquisition axes
+    %   (e.g. a sagittal acquisition written as RAS)
+    perm = [1,2,3];
+    [vol,M,mr_parms] = fs_load_mgh(fname_in,[],1); % first frame only
+    if ismember(unwarpflag,[1,2])
+      [perm,errcode,errmsg] = cmig_get_slice_perm(scan_info,M);
+      if errcode
+        if gradunwarp_flag>1
+          fprintf('%s: ERROR: %s\n',mfilename,errmsg);
+        else
+          errcode = 0;
+          fprintf('%s: WARNING: %s\n',mfilename,errmsg);
+        end
+        return;
+      end
+    end
     % apply gradienty nonlinearity distortion correction
     fprintf('%s: unwarping %s...\n',mfilename,fname_in);
-    [ctx_vol,mr_parms] = ctx_load_mgh(fname_in);
+    if ~isequal(perm,[1,2,3])
+      fprintf('%s: permuting voxel axes [%s] for unwarp along the acquisition axes\n',...
+        mfilename,sprintf('%d ',perm));
+    end
+    ctx_vol = ctx_mgh2ctx(permute(vol,perm),M(:,[perm,4]));
     ctx_voluw = ctx_unwarp_grad(ctx_vol,gwtype,unwarpflag,isoctrflag);
-    ctx_save_mgh(ctx_voluw,fname_uw,mr_parms);
+    [vol,M] = ctx_ctx2mgh(ctx_voluw);
+    [~,iperm] = sort(perm);
+    fs_save_mgh(permute(vol,iperm),fname_uw,M(:,[iperm,4]),mr_parms);
   end
   fname_out = fname_uw;
 return;
@@ -696,7 +728,8 @@ function space_ref = get_ref_space(fname_ref,parms)
   if ~exist(fname_json,'file'), return; end
   try
     ref_info = jsondecode(fileread(fname_json));
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if isfield(ref_info,'SpatialReference') && ~isempty(ref_info.SpatialReference) &&...

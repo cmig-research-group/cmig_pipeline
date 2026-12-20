@@ -65,8 +65,8 @@ function [outdir,outdir_fmap,errcode,errmsg] = cmig_proc_bids_func(participant_i
 %   errmsg: error message string (empty if no error)
 %
 % Created:  09/23/2025 by Don Hagler
-% Prev Mod: 12/02/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/14/2026 by Don Hagler
+% Last Mod: 12/18/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -244,6 +244,7 @@ function [parms,errcode,errmsg] = check_input(parms)
   try
     [parms,errmsg] = check_fmap_pairs(parms);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errcode = 1;
     tmp_errmsg = sprintf('check_fmap_pairs: %s',me.message);
     fprintf('%s: ERROR: %s\n',mfilename,tmp_errmsg);
@@ -585,6 +586,7 @@ function [fname,errcode,errmsg] = resamp_ref(fname,save_reg_flag,regref_flag,par
   try
     epi_resample_data(fname,args{:});
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errcode = 1;
     errmsg = sprintf('resampling to final resolution failed for %s:\n%s',...
       fname,me.message);
@@ -633,6 +635,10 @@ function [parms,errcode,errmsg] = proc_fmap(parms)
     if proc_flag
       [parms.fname_data_fmap_proc{s},parms.fname_info_fmap_proc{s},errcodes(s),errmsgs{s}] = ...
         proc_scan(parms.fnames_data_fmap{s},parms.fnames_info_fmap{s},parms,0,1);
+      % a resource error (e.g. out of memory) stops the module at once
+      if errcodes(s) && cmig_is_resource_error(errmsgs{s})
+        error('%s: %s',mfilename,errmsgs{s});
+      end
     end
   end
   [errcode,tmp_errmsg] = cmig_summarize_errcodes(errcodes,errmsgs);
@@ -700,6 +706,9 @@ function [parms,errcode,errmsg] = proc_func(parms)
     if proc_flag
       [parms.fnames_data_func_proc{s},parms.fnames_info_func_proc{s},errcodes(s),errmsgs{s}] = ...
         proc_scan(parms.fnames_data_func{s},parms.fnames_info_func{s},parms,0,0);
+      if errcodes(s) && cmig_is_resource_error(errmsgs{s})
+        error('%s: %s',mfilename,errmsgs{s});
+      end
     end
   end
   [errcode,tmp_errmsg] = cmig_summarize_errcodes(errcodes,errmsgs);
@@ -821,7 +830,8 @@ function [s_pairs,errmsg] = pair_adjacent_fmaps(fmap_info,revflags)
   for i=1:nfmap
     try
       t(i) = datenum(fmap_info(i).AcquisitionDateTime,'yyyy-mm-ddTHH:MM:SS');
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
     end
   end
   if any(isnan(t))
@@ -959,6 +969,7 @@ function [M,volsz] = read_fmap_header(fname)
   try
     [~,M,volsz] = cmig_read_nifti(fname,1);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     error('failed to read header of %s: %s',fname,me.message);
   end
 return;
@@ -981,6 +992,7 @@ function scan_info = load_scan_info(fname_info)
   try
     scan_info = jsondecode(fileread(fname_info));
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     error('failed to load json file %s:\n%s',fname_info,me.message);
   end
   % ensure key variables have values
@@ -1269,6 +1281,12 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
       tparms.gradunwarp_flag = 0;
       % NOTE: NaN is outside bold_correct_data's [0:18] range for gruw_type
       tparms.gruw_type = [];
+    elseif isnan(tparms.gruw_unwarpflag)
+      % skip if 3D grad unwarp done on scanner
+      fprintf('%s: NOTE: grad unwarp not required for NonlinearGradientCorrectionType %s\n',...
+        mfilename,mmil_getfield(scan_info,'NonlinearGradientCorrectionType','(absent)'));
+      tparms.gradunwarp_flag = 0;
+      tparms.gruw_type = [];
     end
   end
 
@@ -1282,6 +1300,7 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
   try
     fname_tmp = cmig_import_to_mgz(fname_data,tmpdir,[],parms.forceflag);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     [errcode,errmsg] = scan_step_failed('cmig_import_to_mgz',me,errmsg);
     return;
   end
@@ -1298,6 +1317,7 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
       fname_for_tmp = cmig_import_to_mgz(fname_for,tmpdir_for,[],parms.forceflag);
       fname_rev_tmp = cmig_import_to_mgz(fname_rev,tmpdir_rev,[],parms.forceflag);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       [errcode,errmsg] = scan_step_failed('cmig_import_to_mgz',me,errmsg);
       return;
     end
@@ -1318,8 +1338,26 @@ function [fname_data_proc,fname_info_proc,errcode,errmsg] = proc_scan(fname_data
   try
     [M_raw,volsz_raw] = mmil_load_mgh_info(fname_tmp,[],tmpdir);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     [errcode,errmsg] = scan_step_failed('mmil_load_mgh_info',me,errmsg);
     return;
+  end
+
+  % check that the slice axis is the third voxel axis
+  % NOTE: through-plane and in-plane unwarps (gruw_unwarpflag 1 and 2) act on
+  %   the third voxel axis; func and fmap scans are expected to be axial
+  if tparms.gradunwarp_flag && ismember(tparms.gruw_unwarpflag,[1,2])
+    [perm,errcode,tmp_errmsg] = cmig_get_slice_perm(scan_info,M_raw);
+    if ~errcode && ~isequal(perm,[1,2,3])
+      errcode = 1;
+      tmp_errmsg = sprintf('slice axis is voxel axis %d, not 3, for grad unwarp flag %d',...
+        perm(3),tparms.gruw_unwarpflag);
+    end
+    if errcode
+      errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
+      fprintf('%s: ERROR: %s\n',mfilename,tmp_errmsg);
+      return;
+    end
   end
 
   % save first frame of reference scan if multi-frame
@@ -1621,6 +1659,7 @@ function errmsg = set_fmap_intended_for(parms)
     try
       info = jsondecode(fileread([fname_out '.json']));
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       tmp_errmsg = sprintf('failed to read %s.json for IntendedFor: %s',fname_out,me.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -1767,6 +1806,7 @@ function [fname_out,fname_B0dx,fname_motion_txt,start_info,errcode,errmsg] = cor
   try
     [fname_out,fname_B0dx,fname_motion_txt,start_info] = bold_correct_data(fname_in,args{:});
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     fprintf('%s: WARNING: bold_correct_data failed for %s:\nerror in %s at line %d:\n%s\n',...
       mfilename,fname_in,me.stack(1).name,me.stack(1).line,me.message);
     % delete tmp dir
@@ -1785,6 +1825,7 @@ function [fname_out,fname_B0dx,fname_motion_txt,start_info,errcode,errmsg] = cor
     try
       [fname_out,fname_B0dx,fname_motion_txt,start_info] = bold_correct_data(fname_in,args{:});
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       errcode = 1;
       errmsg = sprintf('bold_correct_data failed for %s:\nerror in %s at line %d:\n%s',...
         fname_in,me.stack(1).name,me.stack(1).line,me.message);

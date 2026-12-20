@@ -2,7 +2,8 @@ function [ContainerInfo, errcode] = MMIL_Load_ContainerInfo(ContainerPath)
 %function [ContainerInfo, errcode] = MMIL_Load_ContainerInfo(ContainerPath)
 %
 % Early Mod:  10/16/09 by Don Hagler
-% Last Mod:   02/26/10 by Don Hagler
+% Prev Mod: 02/26/10 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 if (~mmil_check_nargs(nargin,1)) return; end;
@@ -21,7 +22,8 @@ elseif fname_dir.bytes == 0
 end
 try
   load(fname);
-catch
+catch me
+  if cmig_is_resource_error(me), rethrow(me); end
   fprintf('%s: ERROR: cannot read file %s:\n%s\n',mfilename,fname,lasterr);
   errcode = 1;
 end

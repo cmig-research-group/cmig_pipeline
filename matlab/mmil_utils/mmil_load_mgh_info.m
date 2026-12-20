@@ -25,8 +25,8 @@ function [M,volsz,mr_parms] = mmil_load_mgh_info(fname,forceflag,outdir)
 %   mr_parms: [tr flipangle te ti fov]
 %
 % Created:  04/11/11 by Don Hagler
-% Prev Mod: 08/06/17 by Don Hagler
-% Last Mod: 12/09/18 by Don Hagler
+% Prev Mod: 12/09/18 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 if ~mmil_check_nargs(nargin,1), return; end;
@@ -49,7 +49,8 @@ fname_mat = [outdir '/' tstem '_info.mat'];
 if exist(fname_mat,'file') && ~forceflag
   try
     load(fname_mat);
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     fprintf('%s: mat file %s is unreadable, deleting...\n',...
       mfilename,fname_mat);
     delete(fname_mat);
@@ -61,7 +62,8 @@ if ~exist(fname_mat,'file') || forceflag
   try
     mmil_mkdir(outdir);
     save(fname_mat,'M','volsz','mr_parms');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     fprintf('%s: WARNING: failed to save info to %s:\n%s\n',...
       mfilename,fname_mat,lasterr);
   end;

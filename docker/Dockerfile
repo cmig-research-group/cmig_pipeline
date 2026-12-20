@@ -42,6 +42,8 @@
 #     app/cmig_run_bids_module/   the compiled app, with
 #                                 cmig_run_bids_module_help.json
 #     atlases/                    the atlas folders the modules read
+#     atlas_mint/                 the TractQuant atlas (ABCD3_cor10) of
+#                                 cmig_reg_bids
 #     gradient_distortion_fields/ the gradient nonlinearity distortion maps
 #     tortoise/                   the TORTOISE programs and settings/ (the
 #                                 build script's --tortoise_dir)
@@ -55,6 +57,10 @@
 #                                   cmig_run_bids_module_<tag>.tar.gz
 #   ATLAS_TAG, ATLAS_SHA256         cmig_pipeline release asset
 #                                   cmig_pipeline_atlases_<tag>.tar.gz
+#   MINT_ATLAS_TAG, MINT_ATLAS_SHA256 cmig_pipeline release asset
+#                                   cmig_pipeline_atlas_mint_<tag>.tar.gz (the
+#                                   TractQuant atlas ABCD3_cor10, installed
+#                                   with the other atlases)
 #   GDF_TAG, GDF_SHA256             the gradient_distortion_fields tag's
 #                                   source archive (its .mgh maps)
 #   TORTOISE_TAG, TORTOISE_ASSET,   TORTOISEV4 release asset TORTOISE_ASSET
@@ -140,10 +146,12 @@ ARG CMIG_PIPELINE_VERSION=unknown
 #   status files' app_version
 ARG CMIG_IMAGE_TAG=
 ARG GITHUB_URL=https://github.com/cmig-research-group
-ARG CMIG_PIPELINE_TAG=1.2.0
-ARG APP_SHA256=44110795d6b087bd18e67661eede259fb2175d1bc7ee1c3af223bf32058d452e
-ARG ATLAS_TAG=1.0.0
-ARG ATLAS_SHA256=e3511fc2a0e427d7a6158319273fa18d5cdfcf656292c89606865990b116557a
+ARG CMIG_PIPELINE_TAG=1.3.0
+ARG APP_SHA256=3e4ef1780a53d4f60159340113c8bae8356913e32138e2fd3be8f712197d6ae6
+ARG ATLAS_TAG=1.3.0
+ARG ATLAS_SHA256=6e8e4a4fdabb99a0f81bed9bd44840e1b409a1aff168ec7efd7bd0546c6685d0
+ARG MINT_ATLAS_TAG=1.3.0
+ARG MINT_ATLAS_SHA256=0413d4de0f244da2af09a703dc4822db5eb4d8d489fc3931fbc15f0ff9c9fe50
 ARG GDF_TAG=1.0.0
 ARG GDF_SHA256=acf5c81cc0cb936fec14f76571ffb6e546694a396b20d2abc1160b96b16eabcc
 # the TORTOISE release (asset and sha256); an empty tag takes the programs
@@ -439,6 +447,8 @@ ARG CMIG_PIPELINE_TAG
 ARG APP_SHA256
 ARG ATLAS_TAG
 ARG ATLAS_SHA256
+ARG MINT_ATLAS_TAG
+ARG MINT_ATLAS_SHA256
 ARG GDF_TAG
 ARG GDF_SHA256
 RUN dnf install -y curl tar gzip findutils && dnf clean all
@@ -460,8 +470,14 @@ RUN mkdir -p /out/app /out/atlases /out/gradient_distortion_fields \
         ${GITHUB_URL}/cmig_pipeline/releases/download/${ATLAS_TAG}/cmig_pipeline_atlases_${ATLAS_TAG}.tar.gz \
       && tar -xzf /tmp/atlases.tar.gz -C /out/atlases ; \
     else cp -a /local/atlases/. /out/atlases/ ; fi \
- && for a in T1_Atlas T1T2 DTI_Atlas fuzzy_clusters ; do \
+ && if [ -n "${MINT_ATLAS_TAG}" ] ; then \
+      get atlas_mint ${MINT_ATLAS_TAG} "${MINT_ATLAS_SHA256}" \
+        ${GITHUB_URL}/cmig_pipeline/releases/download/${MINT_ATLAS_TAG}/cmig_pipeline_atlas_mint_${MINT_ATLAS_TAG}.tar.gz \
+      && tar -xzf /tmp/atlas_mint.tar.gz -C /out/atlases ; \
+    else cp -a /local/atlas_mint/. /out/atlases/ ; fi \
+ && for a in T1_Atlas T1T2 DTI_Atlas fuzzy_clusters ABCD3_cor10 ; do \
       test -d /out/atlases/$a || { echo "** atlas $a missing"; exit 1; } ; done \
+ && test -f /out/atlases/ABCD3_cor10/atlas_dspace_ABCD3_cor10.mat \
  && if [ -n "${GDF_TAG}" ] ; then \
       get gdf ${GDF_TAG} "${GDF_SHA256}" \
         ${GITHUB_URL}/gradient_distortion_fields/archive/refs/tags/${GDF_TAG}.tar.gz \
@@ -555,6 +571,8 @@ ARG CMIG_PIPELINE_TAG
 ARG APP_SHA256
 ARG ATLAS_TAG
 ARG ATLAS_SHA256
+ARG MINT_ATLAS_TAG
+ARG MINT_ATLAS_SHA256
 ARG GDF_TAG
 ARG GDF_SHA256
 ARG ANTS_VERSION
@@ -718,6 +736,7 @@ RUN set -- \
       tortoise="${TORTOISE_TAG:-local}" synb0_disco="${SYNB0_VERSION}" \
       bids_validator="${BIDS_VALIDATOR_VERSION}" deno="${DENO_VERSION}" \
       atlases="${ATLAS_TAG:-local}" \
+      atlas_mint="${MINT_ATLAS_TAG:-local}" \
       gradient_distortion_fields="${GDF_TAG:-local}" \
       python="$(python3 -c 'import platform; print(platform.python_version())')" \
  && for kv in "$@" ; do \
@@ -746,6 +765,8 @@ LABEL org.opencontainers.image.title="CMIG BIDS app" \
       cmig.app.sha256="${APP_SHA256}" \
       cmig.atlases.tag="${ATLAS_TAG:-local}" \
       cmig.atlases.sha256="${ATLAS_SHA256}" \
+      cmig.atlas_mint.tag="${MINT_ATLAS_TAG:-local}" \
+      cmig.atlas_mint.sha256="${MINT_ATLAS_SHA256}" \
       cmig.gradient_distortion_fields.tag="${GDF_TAG:-local}" \
       cmig.gradient_distortion_fields.sha256="${GDF_SHA256}" \
       cmig.tortoise.tag="${TORTOISE_TAG:-local}" \

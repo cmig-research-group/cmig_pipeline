@@ -59,9 +59,8 @@ function DTfit = dti_fit_tensor(vol,qmat,varargin)
 %     censor_niter : number of censoring iterations
 %
 % Created:  11/02/06 by Don Hagler
-% Prev Mod: 10/21/20 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Last Mod: 06/26/2026 by Don Hagler
+% Prev Mod: 06/26/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -144,7 +143,8 @@ function parms = check_input(options)
       parms.nlfit_options = optimset(...
         'Display','none','Algorithm','levenberg-marquardt',...
         'MaxIter',100,'TolFun',1e-10);
-    catch % for R2007a
+    catch me % for R2007a
+      if cmig_is_resource_error(me), rethrow(me); end
       parms.nlfit_options = optimset(...
         'Display','none','LargeScale','off',...
         'MaxIter',100,'TolFun',1e-10);
@@ -519,6 +519,7 @@ function volmask = create_brain_mask(vol,parms,log_flag)
       'binarize_flag',true);
     volmask = fs_load_mgh(fname_tmp_mask);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     fprintf('%s: WARNING: failed to create brainmask\n',mfilename);
   end
   if exist(fname_tmp_vol,'file'), delete(fname_tmp_vol); end

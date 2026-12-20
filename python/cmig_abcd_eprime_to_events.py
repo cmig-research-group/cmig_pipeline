@@ -26,7 +26,7 @@ eprime_to_events(fname_eprime, outdir='.', outstem=None,
                  run_offset=1, switch_thresh=0.3, error_flag=False,
                  extra_flag=False, ste_recode_flag=None, fname_wm=None,
                  run_numbers=None, run_times=None, run_times_tolerance=4.0,
-                 forceflag=False, verbose=True)
+                 run_timing_ok=None, forceflag=False, verbose=True)
 Returns (n_runs, runs_ok, errcode, errmsg).
 write_root_sidecars(rootdir, tasks=None, error_flag=False, extra_flag=False,
                     forceflag=False, verbose=True)
@@ -36,8 +36,8 @@ Command line: write the root sidecars
   cmig_abcd_eprime_to_events.py --rootdir DIR [--task ...] [--forceflag 1]
 
 Created:  05/15/2026 by Don Hagler
-Prev mod: 11/18/2026 by Don Hagler
-Last mod: 12/05/2026 by Don Hagler
+Prev mod: 12/05/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 from __future__ import print_function
 import codecs
@@ -912,9 +912,13 @@ def process_mid(df, outstem, scanner_type, behavioral_only,
             rel_onset = np.nan if _isnan(cue_ms) else (cue_ms - start_ms) / 1000.0
 
             # Duration: cue onset to probe offset. Fall back to
-            # probe_onset + probe_dur if offset unavailable.
+            # probe_onset + probe_dur if offset unavailable. A probe onset
+            # of 0 is E-Prime's not-recorded value (a run stopped before the
+            # probe): the end is unknown, n/a.
             if not _isnan(probe_offset_ms) and probe_offset_ms != 0:
                 antic_dur_s = (probe_offset_ms - cue_ms) / 1000.0
+            elif not _isnan(probe_ms) and probe_ms == 0:
+                antic_dur_s = np.nan
             elif not _isnan(probe_ms) and not _isnan(probe_dur_ms):
                 antic_dur_s = (probe_ms + probe_dur_ms - cue_ms) / 1000.0
             else:
@@ -1323,8 +1327,10 @@ def process_nback(df, outstem, scanner_type, behavioral_only,
             # actual measured on-screen elapsed time, not the nominal
             # Stim.Duration design value (confirmed a systematic ~100ms
             # shorter than nominal in real data, not jitter)
+            # a time of 0 is E-Prime's not-recorded value (a stopped run)
             st_dur = ((st_offset - st_ms)
-                      if not _isnan(st_offset) and not _isnan(st_ms) else np.nan)
+                      if not _isnan(st_offset) and not _isnan(st_ms) and
+                      st_offset != 0 and st_ms != 0 else np.nan)
             st_rt = row.get('stim_rt', np.nan)
             st_resp = row.get('stim_resp', np.nan)
             st_acc = row.get('stim_acc', np.nan)
@@ -1736,8 +1742,10 @@ def process_sst(df, outstem, scanner_type, behavioral_only,
                 # late-fix-window response_time_go_adjusted calc below, never for the
                 # event's own timing/duration.
                 onset_ms = go_ms
+                # a time of 0 is E-Prime's not-recorded value (a stopped run)
                 dur_ms = ((go_offset_ms - go_ms)
-                         if (not _isnan(go_offset_ms) and not _isnan(go_ms))
+                         if (not _isnan(go_offset_ms) and not _isnan(go_ms) and
+                             go_offset_ms != 0 and go_ms != 0)
                          else np.nan)
 
             # adjusted go RT. Gated on go_resp being empty, not on
@@ -2154,8 +2162,9 @@ def _build_json_sidecar(task, error_flag=False, extra_flag=False):
         },
         'timing_ok': {
             'Description': "Whether the run's timing checks gave no warnings; "
-                           'n/a if no timing information is available or '
-                           'start_delay is n/a',
+                           '0 also when the E-Prime run started early or late '
+                           'relative to its scan; n/a if no timing information '
+                           'is available or start_delay is n/a',
             'Levels': {'1': 'No timing warnings', '0': 'One or more timing warnings'},
         },
     }
@@ -2346,7 +2355,7 @@ def eprime_to_events(fname_eprime, outdir='.', outstem=None,
                      run_offset=1, switch_thresh=0.3, error_flag=False,
                      extra_flag=False, ste_recode_flag=None,
                      fname_wm=None, run_numbers=None, run_times=None,
-                     run_times_tolerance=4.0,
+                     run_times_tolerance=4.0, run_timing_ok=None,
                      forceflag=False, verbose=True):
     """Read an ABCD E-Prime file and write BIDS events TSVs.
 
@@ -2440,6 +2449,10 @@ def eprime_to_events(fname_eprime, outdir='.', outstem=None,
         few more seconds of legitimate deviation on top of that, since
         the corrected start_time need not land on the same whole-second
         boundary the caller's eprime_time metadata implies).
+    run_timing_ok : list or None
+        Optional, by E-Prime run as run_numbers: the caller's timing verdict
+        (eprime.csv eprime_timing_ok). A 0 writes timing_ok 0 for that run
+        whatever its own timing check gives; 1 or None leaves it unchanged.
     forceflag : bool
         Overwrite existing output files (default False).
     verbose : bool
@@ -2745,6 +2758,13 @@ def eprime_to_events(fname_eprime, outdir='.', outstem=None,
             run_df['start_delay_diff'] = 'n/a'
             run_df['init_delay_diff'] = 'n/a'
             run_df['timing_ok'] = 'n/a'
+        # the caller's 0 (an early or late start in eprime.csv) overrides
+        if (task != 'REC' and run_timing_ok is not None and
+                run_num <= len(run_timing_ok) and run_timing_ok[run_num - 1] == 0):
+            run_df['timing_ok'] = 0
+            if verbose:
+                print('eprime_to_events: run {}: timing_ok 0 from the caller '
+                      '(eprime_timing_ok)'.format(run_num))
         # wall-clock run start, compared with the bold acq_time downstream
         if 1 <= run_num <= len(run_start_times):
             run_df['start_time'] = run_start_times[run_num - 1]

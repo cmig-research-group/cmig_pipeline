@@ -24,8 +24,9 @@ switch lower(regtype)
     costfun = @(x)1-nancorr(sel(colvec(getfield(vol_resample_amd(moving_sub,fixed_sub,pars2M_af(x),1),'imgs'))),sel(colvec(fixed_sub.imgs))); 
   case {'mse'} % Should make this normalized by target variance
     costfun = @(x)nanmean(colvec((getfield(vol_resample_amd(moving_sub,fixed_sub,pars2M_af(x),1),'imgs')-fixed_sub.imgs).^2.*wvol_sub)); % Should perhaps use different cost function for binary volumes?
-  case {'mi'}
-    costfun = @(x)1-mutualinfo(sel(colvec(getfield(vol_resample_amd(moving_sub,fixed_sub,pars2M_af(x),1),'imgs'))),sel(colvec(fixed_sub.imgs))); % Should perhaps use different cost function for binary volumes?
+  case {'mi'} % disabled: mutualinfo (H. Peng's MutualInfo package) may not be redistributed without his permission
+    error('%s: regtype=mi is disabled', mfilename);
+    % costfun = @(x)1-mutualinfo(sel(colvec(getfield(vol_resample_amd(moving_sub,fixed_sub,pars2M_af(x),1),'imgs'))),sel(colvec(fixed_sub.imgs))); % Should perhaps use different cost function for binary volumes?
   otherwise
     error(sprintf('%s: regtype=%s not implemented\n',mfilename,regtype));
 end

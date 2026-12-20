@@ -26,9 +26,8 @@ function skipTRs = cmig_set_abcd_skipTRs(scan_info,varargin)
 %   skipTRs: number of TRs to skip at the start of each run
 %
 % Created:  05/11/2026 by Don Hagler
-% Prev Mod: 05/11/2026 by Don Hagler
-% Prev Mod: 09/03/2026 by Don Hagler
-% Last Mod: 10/03/2026 by Don Hagler
+% Prev Mod: 10/03/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -99,7 +98,8 @@ function skipTRs = skipTRs_from_dummy(fname_events,scan_info)
   if ~isnumeric(TR) || TR <= 0, return; end
   try
     tbl = mmil_readtext(fname_events,'\t');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     return;
   end
   if size(tbl,1) < 2 || size(tbl,2) < 4, return; end

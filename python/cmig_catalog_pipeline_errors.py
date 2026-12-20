@@ -85,9 +85,9 @@ MSG_LOST = 'no status file'
 
 ROOT_ARGS = ['raw_rootdir', 'proc_rootdir', 'fsurf_rootdir',
              'analysis_rootdir', 'postqc_rootdir', 'rawqc_rootdir',
-             'pc_rootdir', 'manualqc_rootdir']
+             'pc_rootdir', 'manualqc_rootdir', 'reg_rootdir']
 # job script options that change the expected status files
-OPT_ARGS = ['func_flag', 'dwi_flag', 'task']
+OPT_ARGS = ['func_flag', 'dwi_flag', 'reg_flag', 'task']
 
 LOG_COLUMNS = [
     'participant_id', 'session_id', 'modality', 'datatype', 'module', 'task',
@@ -333,7 +333,7 @@ def listed_sessions(args):
     if args.participant_id and args.session_id:
         pairs.append((args.participant_id, args.session_id))
     dirs = dict((k, getattr(args, k)) for k in ROOT_ARGS if getattr(args, k))
-    opts = {'func_flag': args.func_flag, 'dwi_flag': args.dwi_flag}
+    opts = {'func_flag': args.func_flag, 'dwi_flag': args.dwi_flag, 'reg_flag': args.reg_flag}
     if args.task:
         opts['task'] = args.task
     return [{'participant_id': pid, 'session_id': sid,
@@ -636,6 +636,7 @@ def parse_args():
         parser.add_argument('--' + key, default=None)
     parser.add_argument('--func_flag', type=int, default=1, choices=[0, 1])
     parser.add_argument('--dwi_flag', type=int, default=1, choices=[0, 1])
+    parser.add_argument('--reg_flag', type=int, default=1, choices=[0, 1])
     parser.add_argument('--task', nargs='+', default=None)
     parser.add_argument('--ended_flag', type=int, default=1, choices=[0, 1],
                         help='take the listed sessions\' jobs as ended, so a '

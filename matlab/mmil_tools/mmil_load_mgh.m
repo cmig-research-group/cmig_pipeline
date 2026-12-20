@@ -35,7 +35,8 @@ function [vol,M,mr_parms,volsz] = mmil_load_mgh(fname,slices,frames,headeronly,k
 % See also: fs_load_mgh
 %
 % Created:  04/14/23 by Don Hagler
-% Last Mod: 05/16/25 by Don Hagler
+% Prev Mod: 05/16/25 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -71,6 +72,7 @@ else
   try
     [vol,M,mr_parms,volsz] = fs_load_mgh(fname,slices,frames,headeronly,keepsingle);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     if ~isempty(regexp(me.message,'tried to read'))
       errmsg = sprintf('truncated file found:\n%s\ndeleting truncated file... rerun to recreate and proceed',fname);
       rmflag = 1;

@@ -53,8 +53,8 @@ function [outdir,errcode,errmsg] = cmig_postqc_bids_fmap(participant_id,session_
 %   errmsg: error message string (empty if no error)
 %
 % Created:  06/17/2026 by Don Hagler
-% Prev Mod: 11/30/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 outdir = []; errcode = 0; errmsg = [];
@@ -527,6 +527,7 @@ function [fwhm_vals,errmsg] = calc_fmap_fwhm(fnames,label,fname_mask,parms)
         'fname_mask',fname_mask,'outdir',tmpdir,'outstem',fstem,...
         'detrend_flag',0,'verbose',0,'forceflag',parms.forceflag);
     catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       tmp_errmsg = sprintf('FWHM failed for %s: %s',fstem,me.message);
       fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
       errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -548,6 +549,7 @@ function [mask,fname_mask,errmsg] = get_fmap_brainmask(fname_mean,parms)
       'fname_mask',fname_tmp,'outdir',fdir,'binarize_flag',1,...
       'warning_flag',1,'verbose',parms.verbose,'forceflag',parms.forceflag);
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errmsg = sprintf('brain mask creation failed for %s: %s',fname_mean,me.message);
     fprintf('%s: WARNING: %s\n',mfilename,errmsg);
     return;
@@ -688,6 +690,7 @@ function [rms_diff,errmsg] = calc_fmap_AP_PA_diff(fname_mean_ap,fname_mean_pa,ac
       rms_diff = sqrt(mean(diff_vol(mask).^2)) / mean_int;
     end
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     tmp_errmsg = sprintf('AP-PA diff failed for %s: %s',acq_type,me.message);
     fprintf('%s: WARNING: %s\n',mfilename,tmp_errmsg);
     errmsg = cmig_append_errmsg(errmsg,tmp_errmsg);
@@ -746,6 +749,7 @@ function [fname_mean,errmsg] = get_dwi_b0(fname_fm,fname_info_fm,fname_mean_fm,d
     fs_save_mgh(vol,fname_out,M);
     fname_mean = fname_out;
   catch me
+    if cmig_is_resource_error(me), rethrow(me); end
     errmsg = sprintf('%s dwi b0 failed: %s',dire,me.message);
     fprintf('%s: WARNING: %s\n',mfilename,errmsg);
   end
@@ -926,7 +930,8 @@ function acq_time = get_fmap_acq_time(fname,fname_info)
   try
     info = jsondecode(fileread(fname_info));
     acq_time = mmil_getfield(info,'AcquisitionDateTime','');
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 return;
 
@@ -1112,7 +1117,8 @@ function direction = get_pe_direction(fname,fname_info)
     else
       direction = 'PA';
     end
-  catch
+  catch me
+    if cmig_is_resource_error(me), rethrow(me); end
   end
 return;
 

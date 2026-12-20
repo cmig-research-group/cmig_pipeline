@@ -26,8 +26,8 @@ function aparc_stats = fs_read_aparc_stats(subj,subjdir,aparc_infix);
 %     curvind
 %
 % Created:  04/01/09 by Don Hagler
-% Prev Mod: 05/08/18 by Don Hagler
-% Last Mod: 03/05/20 by Don Hagler
+% Prev Mod: 03/05/20 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %% todo: roigroups for lobar analysis
@@ -114,7 +114,8 @@ function stats = read_stats_file(subj,subjdir,aparc_infix,hemi)
         stats(i).foldind   = double(tmp_stats{9}(i));
         stats(i).curvind   = double(tmp_stats{10}(i));
       end;
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       fprintf('%s: WARNING: failed to read %s aparc stats file\n',...
         mfilename,hemi);
     end;

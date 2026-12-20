@@ -3,7 +3,9 @@
 Pipeline: run raw QC for all modalities (anat, func, dwi, fmap).
 
 Unlike other pipelines, each modality runs independently — a failure in one
-does not prevent the others from running. An overall status file is written
+does not prevent the others from running, except a resource error (an errmsg
+matching a resource rule of parms/errors_rules.tsv: out of memory, disk full,
+I/O error), after which no further modality, pc or pcqc runs. An overall status file is written
 at {output_rootdir}/{pid}/{sid}/{pid}_{sid}_desc-rawqc_status.tsv, with
 errcode 1 where any modality, pc or pcqc failed;
 cmig_mkjobs_bids_pipeline.py checks it after the per-modality status files. With --pc_flag 1,
@@ -25,7 +27,8 @@ Prev mod: 11/06/2026 by Don Hagler
 Prev mod: 11/11/2026 by Don Hagler
 Prev mod: 11/12/2026 by Don Hagler
 Prev mod: 11/20/2026 by Don Hagler
-Last mod: 12/10/2026 by Don Hagler
+Prev mod: 12/10/2026 by Don Hagler
+Last mod: 12/14/2026 by Don Hagler
 """
 
 import argparse
@@ -148,6 +151,8 @@ def run(args):
         'fmap': {},
     }
     tmp = {'tmp_rootdir': args.tmp_rootdir} if args.tmp_rootdir else {}
+    # a resource error stops the run, so the job is retried with more resources
+    resource_stop = False
     for modality in MODALITIES:
         name = 'cmig_rawqc_bids_' + modality
         raw_subdir = os.path.join(args.raw_rootdir, pid, sid, modality)
@@ -170,9 +175,13 @@ def run(args):
             **dict(extra[modality], **tmp, **infra)
         )
         results[modality] = (errcode, errmsg)
+        if errcode != 0 and cmig_sing_utils.is_resource_error(errmsg):
+            print('{}: ERROR: resource error; the remaining steps are not run'.format(name))
+            resource_stop = True
+            break
 
     # protocol compliance (optional)
-    if args.pc_flag:
+    if args.pc_flag and not resource_stop:
         import cmig_pc_bids_abcd
         _demarcate('cmig_pc_bids_abcd')
         errcode, errmsg = cmig_pc_bids_abcd.run(Namespace(
@@ -185,11 +194,14 @@ def run(args):
             exclude_noncompliant_flag=args.exclude_noncompliant_flag,
         ))
         results['pc'] = (errcode, errmsg)
+        if errcode != 0 and cmig_sing_utils.is_resource_error(errmsg):
+            print('cmig_pc_bids_abcd: ERROR: resource error; the remaining steps are not run')
+            resource_stop = True
 
     # merge compliance with QC, last, reading the pc and rawqc output this run
     # has just written. It runs with pc rather than on a flag of its own: the
     # merge needs the compliance output and nothing else produces it
-    if args.pc_flag:
+    if args.pc_flag and not resource_stop:
         import cmig_check_event_pcqc
         _demarcate('cmig_check_event_pcqc')
         errcode, errmsg = cmig_check_event_pcqc.run(Namespace(
@@ -218,7 +230,8 @@ def run(args):
         if em:
             errmsg_parts.append('{}: {}'.format(label, em))
 
-    # fail if pc, pcqc or any rawqc modality failed (every modality has run)
+    # fail if pc, pcqc or any rawqc modality failed (every modality has run,
+    #   unless a resource error stopped the run)
     pc_failed = args.pc_flag and 'pc' in results and results['pc'][0] != 0
     pcqc_failed = (args.pc_flag and 'pcqc' in results and
                    results['pcqc'][0] != 0)

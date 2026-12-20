@@ -42,7 +42,10 @@ a step writes as its --output_rootdir); bids_dir is every step's
 --raw_rootdir. A root a step only reads is passed only where it exists,
 unless the step requires it; a root given that is only read must exist.
 Protocol compliance (cmig_pc_bids_abcd) writes into --pc_rootdir, default
-the rawqc root. The manual QC roots, --manual_rawqc_dir and
+the rawqc root. The TractQuant atlas registration (cmig_reg_bids) writes
+into --reg_rootdir (default output_dir/cmig_reg); the pipeline runs it
+unless --reg_flag 0, and the group level concatenates its voxelwise_*
+datatypes from it. The manual QC roots, --manual_rawqc_dir and
 --manual_postqc_dir (default output_dir/cmig_manual_rawqc and
 output_dir/cmig_manual_postqc), are read only by the group level's
 cmig_compile_bids_tabdat, as further roots of tabulated data, where they
@@ -120,10 +123,11 @@ GROUP_MODULES = [CONCAT, TABDAT, VALIDATOR]
 # root option, and its default subdirectory of output_dir
 ROOTS = [('rawqc_rootdir', 'cmig_rawqc'), ('proc_rootdir', 'cmig_proc'),
          ('fsurf_rootdir', 'freesurfer'), ('analysis_rootdir', 'cmig_analysis'),
-         ('postqc_rootdir', 'cmig_postqc'), ('tabulated_dir', 'tabulated'),
+         ('postqc_rootdir', 'cmig_postqc'), ('reg_rootdir', 'cmig_reg'),
+         ('tabulated_dir', 'tabulated'),
          ('concat_dir', 'concatenated')]
 SESSION_ROOTS = ['rawqc_rootdir', 'proc_rootdir', 'fsurf_rootdir',
-                 'analysis_rootdir', 'postqc_rootdir']
+                 'analysis_rootdir', 'postqc_rootdir', 'reg_rootdir']
 # the roots of cmig_write_bids_dataset_description's table, and those the
 #   validator checks (the group roots are not laid out as BIDS datasets)
 DD_ROOTS = SESSION_ROOTS + ['pc_rootdir']
@@ -159,11 +163,13 @@ OUTPUT_ROOT = {
     'cmig_postqc_bids_dwi': 'postqc_rootdir',
     'cmig_postqc_bids_fsurf': 'postqc_rootdir',
     'cmig_postqc_bids_fmap': 'postqc_rootdir',
+    'cmig_reg_bids': 'reg_rootdir',
     CONCAT: 'concat_dir',
     TABDAT: 'tabulated_dir',
 }
 WRITTEN_ROOTS = {'cmig_pipeline_bids': ['proc_rootdir', 'fsurf_rootdir',
-                                        'analysis_rootdir', 'postqc_rootdir'],
+                                        'analysis_rootdir', 'postqc_rootdir',
+                                        'reg_rootdir'],
                  'cmig_pipeline_bids_rawqc': ['rawqc_rootdir', 'pc_rootdir'],
                  VALIDATOR: []}
 # the root a step that does not read rawdata finds its sessions in (as
@@ -172,6 +178,7 @@ SCAN_ROOT = dict((n, 'proc_rootdir') for n in [
     'cmig_fsurf_bids', 'cmig_analyze_bids_anat', 'cmig_analyze_bids_func',
     'cmig_analyze_bids_dwi', 'cmig_postqc_bids_anat', 'cmig_postqc_bids_func',
     'cmig_postqc_bids_dwi', 'cmig_postqc_bids_fsurf', 'cmig_postqc_bids_fmap'])
+SCAN_ROOT['cmig_reg_bids'] = 'analysis_rootdir'
 
 # options set by run.py, never given
 RESERVED = ['participant_id', 'session_id', 'raw_rootdir', 'output_rootdir',
@@ -180,6 +187,8 @@ RESERVED = ['participant_id', 'session_id', 'raw_rootdir', 'output_rootdir',
 # per concat datatype: the analysis subdirectory and the per-session files
 #   it reads (any one is data); one table, shared with the module's check
 CONCAT_DATA = cmig_run_bids_module.CONCAT_DATA
+# the root a concat datatype reads, where not the analysis root
+CONCAT_ROOT = dict((d, 'reg_rootdir') for d in CONCAT_DATA if d.startswith('voxelwise_'))
 # the visits csv's place in a step's arguments until it is written
 VISITS_CSV = '<visits csv>'
 
@@ -759,17 +768,25 @@ def concat_steps(args, roots, groups, p, given, force, datatypes, pids, sids,
         #   given --id_events_file too) is written for the run
         fixed['id_events_file'] = VISITS_CSV
         steps.append(('_visits', None, sorted(visits)))
+    # the input root of each datatype (voxelwise_*: the registration root)
+    indir = dict((d, roots[CONCAT_ROOT.get(d, 'analysis_rootdir')]) for d in datatypes)
     if not args.datatype:
-        found = has_concat_data(adir, sorted(visits), datatypes)
+        found = []
+        for rootdir in sorted(set(indir.values())):
+            found += has_concat_data(rootdir, sorted(visits),
+                                     [d for d in datatypes if indir[d] == rootdir])
         for d in datatypes:
             if d not in found:
-                print('WARNING: no {0} data in {1}; concat {0} skipped'.format(d, adir))
+                print('WARNING: no {0} data in {1}; concat {0} skipped'.format(d, indir[d]))
         datatypes = [d for d in datatypes if d in found]
     if not datatypes:
         return []
     for datatype in datatypes:
-        fixed['datatype'] = datatype
-        argv = step_argv(parser_options(p), required_options(p), fixed, {}, groups)
+        dfixed = dict(fixed, datatype=datatype, analysis_rootdir=indir[datatype])
+        if datatype == 'voxelwise_tfmri':
+            # the run selection is the func analysis's
+            dfixed['select_rootdir'] = adir
+        argv = step_argv(parser_options(p), required_options(p), dfixed, {}, groups)
         steps.append((CONCAT, argv, parse_step(CONCAT, p, argv)))
     return steps
 

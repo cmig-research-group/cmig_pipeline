@@ -96,10 +96,8 @@ function MFfit = rsi_fit_MFOD(vol,qmat,varargin)
 %     Binv : tensor inverse matrix     size = [7,nf]
 %
 % Created:  05/08/12 by Don Hagler based on code by Nate White
-% Prev Mod: 10/21/20 by Don Hagler
-% Prev Mod: 06/25/2026 by Don Hagler
-% Prev Mod: 06/26/2026 by Don Hagler
-% Last Mod: 07/10/2026 by Don Hagler
+% Prev Mod: 07/10/2026 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %% todo: remove iso_restricted, iso_hindered, and iso_free (use ADC_iso_vals)
@@ -186,7 +184,8 @@ function parms = check_input(options)
         try % for R2009b
           parms.nlfit_options = optimset(opts{:},...
             'Algorithm','levenberg-marquardt');
-        catch % for R2007a
+        catch me % for R2007a
+          if cmig_is_resource_error(me), rethrow(me); end
           parms.nlfit_options = optimset(opts{:},...
             'LargeScale','off');
         end;
@@ -199,7 +198,8 @@ function parms = check_input(options)
         try % for R2009b
           parms.nlfit_options = optimset(opts{:},...
             'Algorithm','active-set');
-        catch % for R2007a
+        catch me % for R2007a
+          if cmig_is_resource_error(me), rethrow(me); end
           parms.nlfit_options = optimset(opts{:},...
             'LargeScale','off');
         end;

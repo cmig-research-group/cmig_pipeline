@@ -48,10 +48,8 @@ function [M_T1_to_T2,RegInfo,errcode] = MMIL_Register_T2_to_T1(fname_T2,varargin
 %     {default = 0}
 %
 % Created:  04/21/10 by Don Hagler
-% Prev Mod: 02/15/13 by Don Hagler
-% Prev Mod: 11/06/18 by Feng Xue
-% Prev Mod: 10/14/20 by Don Hagler
-% Last Mod: 10/20/20 by Don Hagler
+% Prev Mod: 10/20/20 by Don Hagler
+% Last Mod: 12/14/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -204,7 +202,8 @@ if ~exist(parms.fname_reg,'file') || parms.forceflag
     try
       M_T1_to_T2 = mmil_reg_T2toT1(parms.fname_T2,parms.fname_T1,...
         'outdir',tmpdir,args{:});
-    catch
+    catch me
+      if cmig_is_resource_error(me), rethrow(me); end
       fprintf('%s: ERROR: failed to register images:\n%s\n',mfilename,lasterr);
       errcode = 1;
       return;

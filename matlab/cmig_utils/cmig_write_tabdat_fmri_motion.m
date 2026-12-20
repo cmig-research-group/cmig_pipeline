@@ -21,10 +21,10 @@ function cmig_write_tabdat_fmri_motion(varargin)
 %     {default = []}
 %   'session_id': session ID
 %     {default = []}
-%   'dofvec': session dof, in place of the one in the roi_corrmat file
-%     single-subject mode only; NaN writes no dof columns
+%   'dofvec': session dof of a task's 3dDeconvolve fit
+%     single-subject mode only; empty or NaN writes no dof columns
 %     {default = []}
-%   'dofvec_run': per-run dof, in place of the one in the roi_corrmat file
+%   'dofvec_run': per-run dof of a task's 3dDeconvolve fits
 %     one value per run of the roi_corrmat file; NaN for a run with none
 %     {default = []}
 %   'run_index': runs of the roi_corrmat file given per-run columns, as
@@ -39,8 +39,8 @@ function cmig_write_tabdat_fmri_motion(varargin)
 %     {default = 0}
 %
 % Created:  05/20/2026 by Don Hagler
-% Prev Mod: 11/22/2026 by Don Hagler
-% Last Mod: 12/10/2026 by Don Hagler
+% Prev Mod: 12/10/2026 by Don Hagler
+% Last Mod: 12/16/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -107,7 +107,7 @@ data = load(fname_in,'nvolvec','nvolfdsubvec','nvolfdsubcontvec','ntpointvec',..
   'nvolfdsubdeconvvec','nvolfdsubdeconvvec_run',...
   'nvolvec_run','nvolfdsubvec_run','nvolfdsubcontvec_run','ntpointvec_run',...
   'meanfdvec_run','maxfdvec_run','meanrotvec_run','maxrotvec_run',...
-  'meantransvec_run','maxtransvec_run','dofvec','dofvec_run',...
+  'meantransvec_run','maxtransvec_run',...
   'nframesvec','nframesvec_run','TR','nruns');
 
 nsubs = length(participant_ids);
@@ -120,7 +120,8 @@ if ~isfield(data,'nvolfdsubdeconvvec')
   data.nvolfdsubdeconvvec_run = nan(size(data.nvolvec_run),'single');
 end
 
-% the caller's dof, from the 3dDeconvolve fits, replaces the roi_corrmat one
+% the dof comes from the caller, for the 3dDeconvolve fits (tasks only)
+data.dofvec = NaN;
 if ~isempty(parms.dofvec)
   if nsubs ~= 1
     fprintf('%s: ERROR: dofvec is for single-subject mode only\n',mfilename);
@@ -133,8 +134,8 @@ if ~isempty(parms.dofvec)
   data.dofvec_run = dofvec_run;
 end
 
-% DOF columns are written only when dofvec is not all-NaN
-dof_flag = any(isfinite(data.dofvec(:)));
+% DOF columns are written only when there is a dof
+dof_flag = isfinite(data.dofvec);
 
 % rest has no per-run or deconvolution columns; the censored and direction
 %   columns, of the correlation's frames, are written for rest and tasks

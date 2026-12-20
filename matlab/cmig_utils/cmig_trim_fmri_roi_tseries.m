@@ -16,6 +16,18 @@ function cmig_trim_fmri_roi_tseries(varargin)
 %   'trim_ntpoints': number of valid frames to retain
 %     if Inf, function returns without output
 %     {default = Inf}
+%   'min_ntpoints': minimum number of valid frames required to include a run
+%     {default = 64}
+%   'motion_radius': approximate radius of typical head (mm)
+%     for calculating distance from an angle of rotation
+%     {default = 50}
+%   'motion_absflag': calculate motion as sum of absolute values of each component
+%     otherwise, calculate square root of sum of squares
+%     {default = 1}
+%   'motion_nodyflag': calculate motion ignoring dy (translation in y)
+%     {default = 0}
+%   'motion_gradflag': calculate framewise displacements using gradient instead of diff
+%     {default = 0}
 %   'trim_rand_flag': [0|1] randomly select trim_ntpoints frames
 %     if 0, use first N frames after censoring
 %     {default = false}
@@ -26,13 +38,15 @@ function cmig_trim_fmri_roi_tseries(varargin)
 %
 % Output has shape [1, ndirs, trim_ntpoints, nroi] with all frames
 %   marked as uncensored (censvec = 0). Visits with fewer than
-%   trim_ntpoints valid frames are left as NaN.
+%   trim_ntpoints valid frames, in the runs with at least min_ntpoints,
+%   are left as NaN.
+%   motion_fd and motion_fdmat hold the kept frames' framewise displacement
+%   and its components, calculated in their runs before trimming; first_frame
+%   is 1 for the first frame of a run; censvec_deconv is for the kept frames
 %
 % Created:  06/22/2026 by Don Hagler
-% Prev Mod: 06/22/2026 by Don Hagler
-% Prev Mod: 07/02/2026 by Don Hagler
-% Prev Mod: 10/13/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 12/16/2026 by Don Hagler
+% Last Mod: 12/17/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -43,6 +57,11 @@ parms = mmil_args2parms(varargin,{...
   'outdir',[pwd '/output'],[],...
   'outstem','tseries_trim',[],...
   'trim_ntpoints',Inf,[],...
+  'min_ntpoints',64,[],...
+  'motion_radius',50,[],...
+  'motion_absflag',true,[false true],...
+  'motion_nodyflag',false,[false true],...
+  'motion_gradflag',false,[false true],...
   'trim_rand_flag',false,[false true],...
   'trim_seed',0,[0,2^32-1],...
   'forceflag',false,[false true],...
@@ -89,7 +108,8 @@ if ~exist(fname_out,'file') || parms.forceflag
 
   % build output struct: copy all scalar/metadata fields, replace array fields
   out = struct();
-  skip_fields = {'datamat_tsdata','datamat_motion','censvec','nruns','ntpoints'};
+  skip_fields = {'datamat_tsdata','datamat_motion','censvec',...
+    'censvec_deconv','nruns','ntpoints'};
   fns = fieldnames(data);
   for f=1:length(fns)
     fn = fns{f};
@@ -103,14 +123,19 @@ if ~exist(fname_out,'file') || parms.forceflag
   out.datamat_tsdata = NaN(1,ndirs,trim_n,nroi,'single');
   out.datamat_motion = NaN(1,ndirs,trim_n,nmotparms,'single');
   out.censvec        = ones(1,ndirs,trim_n,'single');
+  out.censvec_deconv = ones(1,ndirs,trim_n,'single');
+  out.motion_fd      = NaN(1,ndirs,trim_n,'single');
+  out.motion_fdmat   = NaN(1,ndirs,trim_n,nmotparms,'single');
+  out.first_frame    = zeros(1,ndirs,trim_n,'single');
 
   % seed rng once before the visit loop (only relevant when trim_rand_flag=1)
   if parms.trim_rand_flag
     rng(parms.trim_seed,'twister');
   end
 
-  % which ROIs have no NaN timepoints: [nruns,ndirs,1,nroi]
-  defmat = isfinite(sum(data.datamat_tsdata,3));
+  % which ROIs have no NaN in each run's own frames
+  [defmat,nframes_run] = cmig_check_fmri_run_data(data.datamat_tsdata,...
+    data.datamat_motion);
 
   for d=1:ndirs
 
@@ -127,14 +152,26 @@ if ~exist(fname_out,'file') || parms.forceflag
     % concatenate uncensored frames across runs
     D = [];
     M = [];
+    C = []; FD = []; FDM = []; FF = [];
     for s=1:data.nruns
       if ~nnz(squeeze(defmat(s,d,:,:))), continue; end
-      tm = squeeze(data.datamat_tsdata(s,d,:,:));  % [ntpoints, nroi]
-      mm = squeeze(data.datamat_motion(s,d,:,:));  % [ntpoints, nmotparms]
-      cv = squeeze(data.censvec(s,d,:));            % [ntpoints, 1]
+      nf = nframes_run(s,d);
+      tm = squeeze(data.datamat_tsdata(s,d,1:nf,:));  % [ntpoints, nroi]
+      mm = squeeze(data.datamat_motion(s,d,1:nf,:));  % [ntpoints, nmotparms]
+      cv = squeeze(data.censvec(s,d,1:nf));            % [ntpoints, 1]
       idx_valid = find(~cv);
+      % exclude runs with very few valid frames, as the untrimmed correlation
+      if length(idx_valid)<parms.min_ntpoints, continue; end
       D = cat(1,D,tm(idx_valid,:));
       M = cat(1,M,mm(idx_valid,:));
+      % framewise displacement needs the frames in their original order
+      [~,fd,~,fdmat] = mmil_motion_stats(mm,parms.motion_radius,...
+        parms.motion_absflag,[],parms.motion_nodyflag,[],parms.motion_gradflag);
+      cvd = squeeze(data.censvec_deconv(s,d,1:nf));
+      C = cat(1,C,cvd(idx_valid));
+      FD = cat(1,FD,fd(idx_valid));
+      FDM = cat(1,FDM,fdmat(idx_valid,:));
+      FF = cat(1,FF,idx_valid==1);
     end
     ntpoints = size(D,1);
 
@@ -154,13 +191,18 @@ if ~exist(fname_out,'file') || parms.forceflag
     else
       idx_trim = 1:ntpoints;
     end
-    D = D(idx_trim(1:trim_n),:);
-    M = M(idx_trim(1:trim_n),:);
+    idx_trim = idx_trim(1:trim_n);
+    D = D(idx_trim,:);
+    M = M(idx_trim,:);
 
     % store selected frames; mark all trim_n frames as uncensored
     out.datamat_tsdata(1,d,:,:) = reshape(D,[1,1,trim_n,nroi]);
     out.datamat_motion(1,d,:,:) = reshape(M,[1,1,trim_n,nmotparms]);
     out.censvec(1,d,:)          = 0;
+    out.censvec_deconv(1,d,:)   = C(idx_trim);
+    out.motion_fd(1,d,:)        = FD(idx_trim);
+    out.motion_fdmat(1,d,:,1:size(FDM,2)) = FDM(idx_trim,:);
+    out.first_frame(1,d,:)      = FF(idx_trim);
 
   end
 

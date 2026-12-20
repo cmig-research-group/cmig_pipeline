@@ -62,11 +62,8 @@ function cmig_prep_fmri_ico_tseries(varargin)
 %     {default = 0}
 %
 % Created:  06/22/2026 by Don Hagler
-% Prev Mod: 07/02/2026 by Don Hagler
-% Prev Mod: 08/10/2026 by Don Hagler
-% Prev Mod: 09/09/2026 by Don Hagler
-% Prev Mod: 11/02/2026 by Don Hagler
-% Last Mod: 11/11/2026 by Don Hagler
+% Prev Mod: 11/11/2026 by Don Hagler
+% Last Mod: 12/16/2026 by Don Hagler
 %
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -179,8 +176,9 @@ if ~exist(fname_out,'file') || parms.forceflag
     roinames = roi_data.roinames;
   end
 
-  % which vertices have no NaN timepoints
-  defmat = isfinite(sum(data.datamat_tsdata,3));
+  % which vertices have no NaN in each run's own frames
+  [defmat,nframes_run] = cmig_check_fmri_run_data(data.datamat_tsdata,...
+    data.datamat_motion);
   % NOTE: datamat_tsdata has size = [nruns,ndirs,ntpoints,nverts]
 
   % loop over visits
@@ -210,11 +208,12 @@ if ~exist(fname_out,'file') || parms.forceflag
           mfilename,d,ndirs,s);
         continue;
       end
-      % extract ico vertex data for this run
-      ico_data = squeeze(data.datamat_tsdata(s,d,:,:));
+      % extract ico vertex data for this run, without the padding
+      nf = nframes_run(s,d);
+      ico_data = squeeze(data.datamat_tsdata(s,d,1:nf,:));
       % concatenate roi data for nuisance regression
       if roi_flag
-        run_roi = squeeze(roi_data.datamat_tsdata(s,d,:,:));
+        run_roi = squeeze(roi_data.datamat_tsdata(s,d,1:nf,:));
         tdata(r).roi_data = cat(2, ico_data, run_roi);
         tdata(r).roinames = [vtxnames, roinames];
       else
@@ -226,12 +225,12 @@ if ~exist(fname_out,'file') || parms.forceflag
           error('task_residual_flag = %d, but datamat_design is missing',...
             parms.task_residual_flag);
         end
-        tdata(r).X = squeeze(data.datamat_design(s,d,:,:));
+        tdata(r).X = squeeze(data.datamat_design(s,d,1:nf,:));
         tdata(r).ind_stim = data.stimregs;
       end
-      tdata(r).motion_data = squeeze(data.datamat_motion(s,d,:,:));
+      tdata(r).motion_data = squeeze(data.datamat_motion(s,d,1:nf,:));
       tdata(r).TR = parms.TR;
-      tdata(r).numTRs = data.ntpoints;
+      tdata(r).numTRs = nf;
       tdata(r).ntpoints = size(ico_data,1);
       tdata(r).time = [0:(tdata(r).ntpoints-1)]*tdata(r).TR;
       if isempty(ico_data)
@@ -239,11 +238,11 @@ if ~exist(fname_out,'file') || parms.forceflag
         tdata(r).roi_data_censored = [];
       else
         % pre-computed censoring
-        tdata(r).ind_valid = find(~squeeze(data.censvec(s,d,:)));
+        tdata(r).ind_valid = find(~squeeze(data.censvec(s,d,1:nf)));
         % the refit's frames: the deconvolution censors looser than the
         %   correlation and only the refit should use them. ind_valid stays the
         %   correlation's, four other consumers reading it
-        tdata(r).ind_valid_deconv = find(~squeeze(data.censvec_deconv(s,d,:)));
+        tdata(r).ind_valid_deconv = find(~squeeze(data.censvec_deconv(s,d,1:nf)));
         tdata(r).roi_data_censored = tdata(r).roi_data(tdata(r).ind_valid,:);
         [tdata(r).censor_tseries,tdata(r).motion_fd,tdata(r).motion_fdmat,tdata(r).motion_stats] = ...
           mmil_censor_motion(tdata(r).motion_data,...
@@ -317,12 +316,13 @@ if ~exist(fname_out,'file') || parms.forceflag
     for s=1:data.nruns
       % skip run if no valid data
       if ~nnz(mmil_rowvec(defmat(s,d,:,:))), continue; end
+      nf = nframes_run(s,d);
       % restore NaN for vertices that were invalid for this run
       % (abcd_prep_rsfMRI_roi_data zeroes NaN before regressing and does not restore it)
       bad_idx = find(~squeeze(defmat(s,d,:,:)));
       tdata(r).roi_data(:,bad_idx) = NaN;
-      data.datamat_tsdata(s,d,:,:) = tdata(r).roi_data(:,1:nverts);
-      data.datamat_motion(s,d,:,:) = tdata(r).motion_data;
+      data.datamat_tsdata(s,d,1:nf,:) = tdata(r).roi_data(:,1:nverts);
+      data.datamat_motion(s,d,1:nf,:) = tdata(r).motion_data;
       censor = ones(1,1,data.ntpoints);
       censor(tdata(r).ind_valid) = 0;
       data.censvec(s,d,:) = censor;
